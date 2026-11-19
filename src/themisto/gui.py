@@ -1,0 +1,302 @@
+"""Grafische Oberfläche von Themisto (PySide6 / Qt)."""
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Optional
+
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QDragEnterEvent, QDropEvent
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QApplication,
+    QCheckBox,
+    QFileDialog,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QMainWindow,
+    QMessageBox,
+    QProgressBar,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from . import __version__
+from .converter import ConversionItem, Status, collect_files
+from .worker import ConversionWorker
+
+# Status-Symbol je nach Ergebnis.
+_STATUS_ICON = {
+    Status.PENDING: "•",
+    Status.SUCCESS: "✓",
+    Status.SKIPPED: "–",
+    Status.FAILED: "✗",
+}
+
+
+class DropListWidget(QListWidget):
+    """Liste, die Dateien und Ordner per Drag & Drop entgegennimmt."""
+
+    def __init__(self, on_drop, parent=None) -> None:
+        super().__init__(parent)
+        self._on_drop = on_drop
+        self.setAcceptDrops(True)
+        self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.setAlternatingRowColors(True)
+
+    def dragEnterEvent(self, event: QDragEnterEvent) -> None:  # noqa: N802
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+        else:
+            super().dragEnterEvent(event)
+
+    def dragMoveEvent(self, event) -> None:  # noqa: N802
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+        else:
+            super().dragMoveEvent(event)
+
+    def dropEvent(self, event: QDropEvent) -> None:  # noqa: N802
+        if event.mimeData().hasUrls():
+            paths = [u.toLocalFile() for u in event.mimeData().urls() if u.toLocalFile()]
+            if paths:
+                self._on_drop(paths)
+            event.acceptProposedAction()
+        else:
+            super().dropEvent(event)
+
+
+class MainWindow(QMainWindow):
+    """Hauptfenster der Anwendung."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setWindowTitle(f"Themisto {__version__} — MarkItDown GUI")
+        self.resize(760, 560)
+
+        # Zustand
+        self._paths: list[str] = []  # roh fallengelassene Datei-/Ordnerpfade
+        self._worker: Optional[ConversionWorker] = None
+
+        self._build_ui()
+
+    # ----------------------------------------------------------------- UI --
+    def _build_ui(self) -> None:
+        central = QWidget()
+        root = QVBoxLayout(central)
+
+        hint = QLabel(
+            "Dateien oder Ordner hierher ziehen (Drag & Drop) "
+            "oder über die Schaltflächen hinzufügen."
+        )
+        hint.setWordWrap(True)
+        root.addWidget(hint)
+
+        self.list_widget = DropListWidget(self._add_paths)
+        root.addWidget(self.list_widget, stretch=1)
+
+        # Buttons zum Hinzufügen/Entfernen
+        btn_row = QHBoxLayout()
+        self.btn_add_files = QPushButton("Dateien hinzufügen…")
+        self.btn_add_folder = QPushButton("Ordner hinzufügen…")
+        self.btn_remove = QPushButton("Auswahl entfernen")
+        self.btn_clear = QPushButton("Liste leeren")
+        self.btn_add_files.clicked.connect(self._choose_files)
+        self.btn_add_folder.clicked.connect(self._choose_folder)
+        self.btn_remove.clicked.connect(self._remove_selected)
+        self.btn_clear.clicked.connect(self._clear_list)
+        for b in (self.btn_add_files, self.btn_add_folder, self.btn_remove, self.btn_clear):
+            btn_row.addWidget(b)
+        root.addLayout(btn_row)
+
+        # Optionen
+        self.chk_recursive = QCheckBox("Unterordner einbeziehen (rekursiv)")
+        self.chk_recursive.setChecked(True)
+        self.chk_overwrite = QCheckBox("Vorhandene Dateien überschreiben")
+        opt_row = QHBoxLayout()
+        opt_row.addWidget(self.chk_recursive)
+        opt_row.addWidget(self.chk_overwrite)
+        opt_row.addStretch(1)
+        root.addLayout(opt_row)
+
+        # Ausgabeordner
+        out_row = QHBoxLayout()
+        out_row.addWidget(QLabel("Ausgabeordner:"))
+        self.edit_output = QLineEdit()
+        self.edit_output.setPlaceholderText("(leer = Markdown neben der Quelldatei ablegen)")
+        self.btn_output = QPushButton("Wählen…")
+        self.btn_output.clicked.connect(self._choose_output)
+        out_row.addWidget(self.edit_output, stretch=1)
+        out_row.addWidget(self.btn_output)
+        root.addLayout(out_row)
+
+        # Fortschritt
+        self.progress = QProgressBar()
+        self.progress.setValue(0)
+        root.addWidget(self.progress)
+
+        # Start/Abbrechen
+        action_row = QHBoxLayout()
+        self.btn_convert = QPushButton("Konvertieren")
+        self.btn_convert.clicked.connect(self._start_conversion)
+        self.btn_cancel = QPushButton("Abbrechen")
+        self.btn_cancel.setEnabled(False)
+        self.btn_cancel.clicked.connect(self._cancel_conversion)
+        action_row.addStretch(1)
+        action_row.addWidget(self.btn_cancel)
+        action_row.addWidget(self.btn_convert)
+        root.addLayout(action_row)
+
+        self.status_label = QLabel("Bereit.")
+        root.addWidget(self.status_label)
+
+        self.setCentralWidget(central)
+
+    # ------------------------------------------------------------ Aktionen --
+    def _add_paths(self, paths: list[str]) -> None:
+        added = 0
+        for p in paths:
+            if p and p not in self._paths:
+                self._paths.append(p)
+                QListWidgetItem(p, self.list_widget)
+                added += 1
+        if added:
+            self._refresh_count()
+
+    def _choose_files(self) -> None:
+        files, _ = QFileDialog.getOpenFileNames(self, "Dateien auswählen")
+        if files:
+            self._add_paths(files)
+
+    def _choose_folder(self) -> None:
+        folder = QFileDialog.getExistingDirectory(self, "Ordner auswählen")
+        if folder:
+            self._add_paths([folder])
+
+    def _choose_output(self) -> None:
+        folder = QFileDialog.getExistingDirectory(self, "Ausgabeordner auswählen")
+        if folder:
+            self.edit_output.setText(folder)
+
+    def _remove_selected(self) -> None:
+        for item in self.list_widget.selectedItems():
+            text = item.text()
+            if text in self._paths:
+                self._paths.remove(text)
+            self.list_widget.takeItem(self.list_widget.row(item))
+        self._refresh_count()
+
+    def _clear_list(self) -> None:
+        self.list_widget.clear()
+        self._paths.clear()
+        self._refresh_count()
+
+    def _refresh_count(self) -> None:
+        self.status_label.setText(f"{len(self._paths)} Einträge in der Liste.")
+
+    # --------------------------------------------------------- Konvertieren --
+    def _start_conversion(self) -> None:
+        if self._worker is not None:
+            return
+        if not self._paths:
+            QMessageBox.information(self, "Themisto", "Bitte zuerst Dateien oder Ordner hinzufügen.")
+            return
+
+        recursive = self.chk_recursive.isChecked()
+        files = collect_files(self._paths, recursive=recursive, only_supported=True)
+        if not files:
+            QMessageBox.warning(
+                self,
+                "Themisto",
+                "Keine unterstützten Dateien gefunden.",
+            )
+            return
+
+        output_text = self.edit_output.text().strip()
+        output_dir = Path(output_text) if output_text else None
+
+        # Gemeinsame Wurzel ermitteln, um die Ordnerstruktur im Ausgabeordner
+        # zu erhalten (nur sinnvoll, wenn ein Ausgabeordner gesetzt ist).
+        input_root: Optional[Path] = None
+        if output_dir is not None:
+            input_root = _common_root(files)
+
+        self.progress.setMaximum(len(files))
+        self.progress.setValue(0)
+        self._set_running(True)
+        self.status_label.setText(f"Konvertiere {len(files)} Dateien…")
+
+        self._worker = ConversionWorker(
+            files,
+            output_dir,
+            input_root=input_root,
+            overwrite=self.chk_overwrite.isChecked(),
+        )
+        self._worker.progress.connect(self._on_progress)
+        self._worker.finished_batch.connect(self._on_finished)
+        self._worker.start()
+
+    def _cancel_conversion(self) -> None:
+        if self._worker is not None:
+            self._worker.cancel()
+            self.status_label.setText("Abbruch angefordert…")
+
+    def _on_progress(self, done: int, total: int, item: ConversionItem) -> None:
+        self.progress.setValue(done)
+        icon = _STATUS_ICON.get(item.status, "•")
+        self.status_label.setText(
+            f"[{done}/{total}] {icon} {item.source.name} — {item.message}"
+        )
+
+    def _on_finished(self, result) -> None:
+        self._set_running(False)
+        if self._worker is not None:
+            self._worker.deleteLater()
+            self._worker = None
+        summary = (
+            f"Fertig: {result.succeeded} erfolgreich, "
+            f"{result.failed} fehlgeschlagen, "
+            f"{result.skipped} übersprungen (von {result.total})."
+        )
+        self.status_label.setText(summary)
+        QMessageBox.information(self, "Themisto", summary)
+
+    def _set_running(self, running: bool) -> None:
+        self.btn_convert.setEnabled(not running)
+        self.btn_cancel.setEnabled(running)
+        for b in (
+            self.btn_add_files,
+            self.btn_add_folder,
+            self.btn_remove,
+            self.btn_clear,
+            self.btn_output,
+        ):
+            b.setEnabled(not running)
+
+
+def _common_root(files: list[Path]) -> Optional[Path]:
+    """Ermittelt den gemeinsamen übergeordneten Ordner einer Dateiliste."""
+    if not files:
+        return None
+    try:
+        import os
+
+        common = os.path.commonpath([str(f) for f in files])
+    except ValueError:
+        return None
+    root = Path(common)
+    return root if root.is_dir() else root.parent
+
+
+def run() -> int:
+    """Startet die Qt-Anwendung und liefert den Exit-Code."""
+    import sys
+
+    app = QApplication.instance() or QApplication(sys.argv)
+    app.setApplicationName("Themisto")
+    window = MainWindow()
+    window.show()
+    return app.exec()
