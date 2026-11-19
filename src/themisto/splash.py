@@ -14,7 +14,7 @@ from PySide6.QtGui import QColor
 
 from . import __version__
 from .resources import splash_image
-from .style import ACCENT, BORDER, GREEN, SURFACE, TEXT, TEXT_DIM
+from .style import ACCENT, GREEN, Theme, DARK
 
 
 class SplashScreen(QWidget):
@@ -24,9 +24,10 @@ class SplashScreen(QWidget):
     Funktionen. Schließt sich automatisch und ruft dann ``on_finished`` auf.
     """
 
-    def __init__(self, on_finished, duration_ms: int = 2200) -> None:
+    def __init__(self, on_finished, duration_ms: int = 5000, theme: Theme | None = None) -> None:
         super().__init__()
         self._on_finished = on_finished
+        t = theme or DARK
 
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
@@ -41,13 +42,13 @@ class SplashScreen(QWidget):
         card.setStyleSheet(
             f"""
             QFrame#splashCard {{
-                background-color: {SURFACE};
-                border: 1px solid {BORDER};
+                background-color: {t.surface};
+                border: 1px solid {t.border};
                 border-radius: 18px;
             }}
-            QLabel#title {{ font-size: 30px; font-weight: 700; color: {TEXT}; }}
+            QLabel#title {{ font-size: 30px; font-weight: 700; color: {t.text}; }}
             QLabel#version {{ font-size: 13px; color: {ACCENT}; font-weight: 600; }}
-            QLabel#desc {{ font-size: 14px; color: {TEXT_DIM}; }}
+            QLabel#desc {{ font-size: 14px; color: {t.text_dim}; }}
             QLabel#loading {{ font-size: 12px; color: {GREEN}; }}
             """
         )
@@ -55,7 +56,7 @@ class SplashScreen(QWidget):
         shadow = QGraphicsDropShadowEffect(self)
         shadow.setBlurRadius(40)
         shadow.setOffset(0, 8)
-        shadow.setColor(QColor(0, 0, 0, 180))
+        shadow.setColor(QColor(0, 0, 0, 120 if t.is_dark else 70))
         card.setGraphicsEffect(shadow)
 
         inner = QVBoxLayout(card)

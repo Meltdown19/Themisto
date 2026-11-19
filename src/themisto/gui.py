@@ -72,12 +72,13 @@ class DropListWidget(QListWidget):
 class MainWindow(QMainWindow):
     """Hauptfenster der Anwendung."""
 
-    def __init__(self) -> None:
+    def __init__(self, theme=None) -> None:
         super().__init__()
         self.setWindowTitle(f"Themisto {__version__} — MarkItDown GUI")
-        self.resize(760, 560)
+        self.resize(760, 580)
 
         # Zustand
+        self._theme = theme  # aktuell angewendetes Theme (für Dialoge)
         self._paths: list[str] = []  # roh fallengelassene Datei-/Ordnerpfade
         self._worker: Optional[ConversionWorker] = None
 
@@ -108,12 +109,16 @@ class MainWindow(QMainWindow):
         self.btn_add_folder = QPushButton("Ordner hinzufügen…")
         self.btn_remove = QPushButton("Auswahl entfernen")
         self.btn_clear = QPushButton("Liste leeren")
+        self.btn_about = QPushButton("Über…")
         self.btn_add_files.clicked.connect(self._choose_files)
         self.btn_add_folder.clicked.connect(self._choose_folder)
         self.btn_remove.clicked.connect(self._remove_selected)
         self.btn_clear.clicked.connect(self._clear_list)
+        self.btn_about.clicked.connect(self._show_about)
         for b in (self.btn_add_files, self.btn_add_folder, self.btn_remove, self.btn_clear):
             btn_row.addWidget(b)
+        btn_row.addStretch(1)
+        btn_row.addWidget(self.btn_about)
         root.addLayout(btn_row)
 
         # Optionen
@@ -187,6 +192,11 @@ class MainWindow(QMainWindow):
         folder = QFileDialog.getExistingDirectory(self, "Ausgabeordner auswählen")
         if folder:
             self.edit_output.setText(folder)
+
+    def _show_about(self) -> None:
+        from .about import AboutDialog
+
+        AboutDialog(self, theme=self._theme).exec()
 
     def _remove_selected(self) -> None:
         for item in self.list_widget.selectedItems():
@@ -307,17 +317,19 @@ def run() -> int:
 
     app = QApplication.instance() or QApplication(sys.argv)
     app.setApplicationName("Themisto")
-    apply_theme(app)
+
+    # System-Farbschema (hell/dunkel) erkennen und passendes Theme anwenden.
+    theme = apply_theme(app)
 
     # Hauptfenster referenzhalten, erst nach dem Splash anzeigen.
-    window = MainWindow()
+    window = MainWindow(theme=theme)
 
     def show_main() -> None:
         window.show()
         window.raise_()
         window.activateWindow()
 
-    splash = SplashScreen(on_finished=show_main)
+    splash = SplashScreen(on_finished=show_main, theme=theme)
     splash.show()
 
     return app.exec()
