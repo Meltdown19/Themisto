@@ -5,7 +5,10 @@ import sys
 
 
 def main() -> int:
-    from .gui import run
+    # Absoluter Import, damit der Einstieg sowohl als Modul
+    # (``python -m themisto``) als auch als PyInstaller-Bundle funktioniert,
+    # wo ``__main__`` kein Paketkontext hat.
+    from themisto.gui import run
 
     return run()
 
