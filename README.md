@@ -66,6 +66,20 @@ git tag v0.1.0
 git push origin v0.1.0
 ```
 
+## Oberfläche
+
+- Modernes, abgerundetes Dark-Theme (einheitlich auf Windows und Linux, kein
+  nativer Windows-Look).
+- **Ladescreen** mit Pixelart, Versionsnummer und Funktionsüberblick beim Start.
+
+Die Pixelart des Ladescreens liegt als `src/themisto/resources/splash.png` bei
+und lässt sich jederzeit neu erzeugen (reine Standardbibliothek, keine
+Abhängigkeiten):
+
+```bash
+python scripts/gen_splash.py
+```
+
 ## Lizenz
 
 MIT — siehe [LICENSE](LICENSE).

@@ -86,12 +86,16 @@ class MainWindow(QMainWindow):
     # ----------------------------------------------------------------- UI --
     def _build_ui(self) -> None:
         central = QWidget()
+        central.setObjectName("central")
         root = QVBoxLayout(central)
+        root.setContentsMargins(16, 16, 16, 16)
+        root.setSpacing(10)
 
         hint = QLabel(
             "Dateien oder Ordner hierher ziehen (Drag & Drop) "
             "oder über die Schaltflächen hinzufügen."
         )
+        hint.setObjectName("hint")
         hint.setWordWrap(True)
         root.addWidget(hint)
 
@@ -141,8 +145,10 @@ class MainWindow(QMainWindow):
         # Start/Abbrechen
         action_row = QHBoxLayout()
         self.btn_convert = QPushButton("Konvertieren")
+        self.btn_convert.setObjectName("primary")
         self.btn_convert.clicked.connect(self._start_conversion)
         self.btn_cancel = QPushButton("Abbrechen")
+        self.btn_cancel.setObjectName("danger")
         self.btn_cancel.setEnabled(False)
         self.btn_cancel.clicked.connect(self._cancel_conversion)
         action_row.addStretch(1)
@@ -151,6 +157,7 @@ class MainWindow(QMainWindow):
         root.addLayout(action_row)
 
         self.status_label = QLabel("Bereit.")
+        self.status_label.setObjectName("status")
         root.addWidget(self.status_label)
 
         self.setCentralWidget(central)
@@ -292,11 +299,25 @@ def _common_root(files: list[Path]) -> Optional[Path]:
 
 
 def run() -> int:
-    """Startet die Qt-Anwendung und liefert den Exit-Code."""
+    """Startet die Qt-Anwendung (Splash zuerst) und liefert den Exit-Code."""
     import sys
+
+    from .splash import SplashScreen
+    from .style import apply_theme
 
     app = QApplication.instance() or QApplication(sys.argv)
     app.setApplicationName("Themisto")
+    apply_theme(app)
+
+    # Hauptfenster referenzhalten, erst nach dem Splash anzeigen.
     window = MainWindow()
-    window.show()
+
+    def show_main() -> None:
+        window.show()
+        window.raise_()
+        window.activateWindow()
+
+    splash = SplashScreen(on_finished=show_main)
+    splash.show()
+
     return app.exec()

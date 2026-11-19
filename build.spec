@@ -23,7 +23,9 @@ for pkg in ("markitdown", "magika", "charset_normalizer"):
 # Das eigene Paket als echtes Paket einsammeln (nicht nur das Launcher-Skript).
 hiddenimports += collect_submodules("themisto")
 
-# Große, hier nicht benötigte Module ausschließen, um die Bundle-Größe zu senken.
+# Nur eindeutig nicht benötigte Standardmodule ausschließen. Die vollständige
+# Formatunterstützung von MarkItDown (PDF, Office, Audio, Bild, …) bleibt
+# bewusst erhalten.
 excludes = [
     "tkinter",
     "test",
@@ -31,32 +33,10 @@ excludes = [
     "pydoc",
     "pdb",
     "doctest",
-    # Nicht genutzte Qt-Module (wir verwenden nur Core/Gui/Widgets):
-    "PySide6.QtWebEngineCore",
-    "PySide6.QtWebEngineWidgets",
-    "PySide6.QtWebEngineQuick",
-    "PySide6.QtWebChannel",
-    "PySide6.QtWebSockets",
-    "PySide6.QtQml",
-    "PySide6.QtQuick",
-    "PySide6.QtQuick3D",
-    "PySide6.QtQuickWidgets",
-    "PySide6.Qt3DCore",
-    "PySide6.Qt3DRender",
-    "PySide6.QtMultimedia",
-    "PySide6.QtMultimediaWidgets",
-    "PySide6.QtCharts",
-    "PySide6.QtDataVisualization",
-    "PySide6.QtPdf",
-    "PySide6.QtPdfWidgets",
-    "PySide6.QtBluetooth",
-    "PySide6.QtPositioning",
-    "PySide6.QtSensors",
-    "PySide6.QtSerialPort",
-    "PySide6.QtDesigner",
-    "PySide6.QtHelp",
-    "PySide6.QtTest",
 ]
+
+# Pixelart-Grafik des Ladescreens mit ins Bundle nehmen.
+datas += [("src/themisto/resources/splash.png", "themisto/resources")]
 
 block_cipher = None
 
