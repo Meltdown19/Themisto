@@ -28,6 +28,7 @@ class ConversionWorker(QThread):
         input_root: Optional[Path] = None,
         overwrite: bool = False,
         enable_plugins: bool = False,
+        pagination_map: Optional[dict] = None,
         parent=None,
     ) -> None:
         super().__init__(parent)
@@ -36,6 +37,7 @@ class ConversionWorker(QThread):
         self._input_root = input_root
         self._overwrite = overwrite
         self._enable_plugins = enable_plugins
+        self._pagination_map = pagination_map or {}
         self._cancel = False
 
     def cancel(self) -> None:
@@ -49,13 +51,22 @@ class ConversionWorker(QThread):
         self.progress.emit(done, total, item)
 
     def run(self) -> None:  # noqa: D401 - Qt-Einstiegspunkt
+        # Eigene Schleife (statt convert_batch), damit jede Datei ihre eigenen
+        # Seitenmarker-Einstellungen aus pagination_map erhalten kann.
         converter = ThemistoConverter(enable_plugins=self._enable_plugins)
-        result: BatchResult = converter.convert_batch(
-            self._files,
-            self._output_dir,
-            input_root=self._input_root,
-            overwrite=self._overwrite,
-            progress=self._emit_progress,
-            should_cancel=self._should_cancel,
-        )
+        result = BatchResult()
+        total = len(self._files)
+        for index, source in enumerate(self._files, start=1):
+            if self._should_cancel():
+                break
+            pagination = self._pagination_map.get(source)
+            item = converter.convert_file(
+                source,
+                self._output_dir,
+                input_root=self._input_root,
+                overwrite=self._overwrite,
+                pagination=pagination,
+            )
+            result.items.append(item)
+            self._emit_progress(index, total, item)
         self.finished_batch.emit(result)

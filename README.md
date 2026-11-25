@@ -66,6 +66,31 @@ git tag v0.1.0
 git push origin v0.1.0
 ```
 
+## Seitenmarker (nur PDF)
+
+Optional kann vor jede PDF-Seite eine Zeile `--- [S. X] ---` eingefügt werden.
+Aktiviere dazu in der Oberfläche **„Seitenmarker einfügen"**. Vor der
+Konvertierung fragt das Programm pro PDF:
+
+- **Erste gedruckte Seitenzahl** — die im Text gedruckte Nummer, bei der die
+  Zählung beginnt (das Programm zählt ab dort einfach hoch, ohne Erkennung).
+- **Römisch nummerierter Vorspann** — Anzahl der Anfangsseiten (Deckblatt,
+  Inhaltsverzeichnis …), die römisch (I, II, III …) nummeriert werden. Erst
+  danach beginnt die arabische Zählung bei der eingestellten Startzahl.
+
+Beispiel (Vorspann = 2, Startzahl = 30):
+
+```
+--- [S. I] ---
+--- [S. II] ---
+--- [S. 30] ---
+--- [S. 31] ---
+```
+
+Andere Formate (Word, Excel, PowerPoint, HTML …) besitzen keine festen Seiten;
+dort wird die Option ignoriert und die Ausgabe bleibt in voller
+MarkItDown-Qualität.
+
 ## Oberfläche
 
 - Modernes, abgerundetes Dark-Theme (einheitlich auf Windows und Linux, kein

@@ -131,6 +131,25 @@ class MainWindow(QMainWindow):
         opt_row.addStretch(1)
         root.addLayout(opt_row)
 
+        # Seitenmarker-Option (nur PDF)
+        self.chk_pages = QCheckBox("Seitenmarker einfügen  --- [S. X] ---")
+        page_help = self._make_help_button(
+            "Fügt vor jede Seite eine Zeile --- [S. X] --- ein.\n\n"
+            "Nur für PDF-Dateien. Vor der Konvertierung fragt das Programm pro "
+            "PDF, bei welcher gedruckten Seitenzahl gezählt werden soll, und "
+            "zählt ab dort hoch.\n\n"
+            "Andere Formate (Word, Excel, PPTX, HTML …) haben keine festen "
+            "Seiten und bleiben unverändert."
+        )
+        page_note = QLabel("(nur PDF – andere Formate bleiben unverändert)")
+        page_note.setObjectName("hint")
+        page_row = QHBoxLayout()
+        page_row.addWidget(self.chk_pages)
+        page_row.addWidget(page_help)
+        page_row.addWidget(page_note)
+        page_row.addStretch(1)
+        root.addLayout(page_row)
+
         # Ausgabeordner
         out_row = QHBoxLayout()
         out_row.addWidget(QLabel("Ausgabeordner:"))
@@ -198,6 +217,13 @@ class MainWindow(QMainWindow):
 
         AboutDialog(self, theme=self._theme).exec()
 
+    def _make_help_button(self, text: str):
+        """Kleines rundes „?“-Symbol mit Hinweistext (Tooltip + Klick)."""
+        from .page_dialog import _help_button
+        from .style import DARK
+
+        return _help_button(text, self._theme or DARK)
+
     def _remove_selected(self) -> None:
         for item in self.list_widget.selectedItems():
             text = item.text()
@@ -241,6 +267,16 @@ class MainWindow(QMainWindow):
         if output_dir is not None:
             input_root = _common_root(files)
 
+        # Seitenmarker: pro PDF Einstellungen abfragen (vor dem Start, im
+        # GUI-Thread). Abbruch im Dialog bricht die ganze Aktion ab.
+        pagination_map: dict[Path, object] = {}
+        if self.chk_pages.isChecked():
+            pagination_map = self._collect_pagination(files)
+            if pagination_map is None:  # Nutzer hat abgebrochen
+                self._set_running(False)
+                self.status_label.setText("Abgebrochen.")
+                return
+
         self.progress.setMaximum(len(files))
         self.progress.setValue(0)
         self._set_running(True)
@@ -251,10 +287,59 @@ class MainWindow(QMainWindow):
             output_dir,
             input_root=input_root,
             overwrite=self.chk_overwrite.isChecked(),
+            pagination_map=pagination_map,
         )
         self._worker.progress.connect(self._on_progress)
         self._worker.finished_batch.connect(self._on_finished)
         self._worker.start()
+
+    def _collect_pagination(self, files):
+        """Fragt pro PDF die Seitennummerierung ab (vor dem Konvertieren).
+
+        Returns:
+            dict[Path, PaginationSettings] für die PDFs, oder ``None`` wenn der
+            Nutzer im Dialog abbricht.
+        """
+        from .page_dialog import PageNumberDialog
+        from .pagination import count_pdf_pages
+
+        pdfs = [f for f in files if f.suffix.lower() == ".pdf"]
+        if not pdfs:
+            QMessageBox.information(
+                self,
+                "Themisto",
+                "Seitenmarker sind nur für PDF-Dateien möglich. In der Auswahl "
+                "ist kein PDF – es werden keine Marker eingefügt.",
+            )
+            return {}
+
+        result: dict = {}
+        shared = None  # „für alle übernehmen“-Einstellung
+        is_batch = len(pdfs) > 1
+        for pdf in pdfs:
+            if shared is not None:
+                # Startzahl ist dokumentspezifisch gedacht; „für alle“ nutzt
+                # denselben Start/Vorspann bewusst für die ganze Reihe.
+                from dataclasses import replace
+
+                result[pdf] = replace(shared)
+                continue
+
+            page_count = count_pdf_pages(str(pdf)) or 0
+            dialog = PageNumberDialog(
+                pdf.name,
+                page_count,
+                is_batch=is_batch,
+                theme=self._theme,
+                parent=self,
+            )
+            if dialog.exec() != dialog.DialogCode.Accepted:
+                return None
+            settings = dialog.settings()
+            result[pdf] = settings
+            if settings.apply_to_all:
+                shared = settings
+        return result
 
     def _cancel_conversion(self) -> None:
         if self._worker is not None:

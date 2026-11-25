@@ -17,6 +17,8 @@ from markitdown import (
     UnsupportedFormatException,
 )
 
+from .pagination import PaginationSettings, convert_pdf_with_markers
+
 # Dateiendungen, die MarkItDown typischerweise verarbeiten kann. Wird nur zum
 # Vorfiltern beim rekursiven Einsammeln von Ordnern genutzt; die eigentliche
 # Format-Erkennung übernimmt MarkItDown selbst.
@@ -189,12 +191,26 @@ class ThemistoConverter:
         *,
         input_root: Optional[Path] = None,
         overwrite: bool = False,
+        pagination: Optional[PaginationSettings] = None,
     ) -> ConversionItem:
-        """Konvertiert eine einzelne Datei und schreibt die Markdown-Ausgabe."""
+        """Konvertiert eine einzelne Datei und schreibt die Markdown-Ausgabe.
+
+        Ist ``pagination`` aktiviert und die Quelle ein PDF, wird das Dokument
+        seitenweise verarbeitet und vor jede Seite ``--- [S. X] ---`` gesetzt.
+        Für alle anderen Formate bleibt die MarkItDown-Ausgabe unverändert.
+        """
         item = ConversionItem(source=source)
         try:
-            result = self._md.convert(str(source))
-            markdown = result.markdown or ""
+            use_markers = (
+                pagination is not None
+                and pagination.enabled
+                and source.suffix.lower() == ".pdf"
+            )
+            if use_markers:
+                markdown = convert_pdf_with_markers(str(source), pagination)
+            else:
+                result = self._md.convert(str(source))
+                markdown = result.markdown or ""
 
             target = _resolve_output_path(
                 source, output_dir, input_root=input_root, overwrite=overwrite
@@ -223,6 +239,7 @@ class ThemistoConverter:
         *,
         input_root: Optional[Path] = None,
         overwrite: bool = False,
+        pagination: Optional[PaginationSettings] = None,
         progress: Optional[Callable[[int, int, ConversionItem], None]] = None,
         should_cancel: Optional[Callable[[], bool]] = None,
     ) -> BatchResult:
@@ -245,7 +262,11 @@ class ThemistoConverter:
             if should_cancel is not None and should_cancel():
                 break
             item = self.convert_file(
-                source, output_dir, input_root=input_root, overwrite=overwrite
+                source,
+                output_dir,
+                input_root=input_root,
+                overwrite=overwrite,
+                pagination=pagination,
             )
             result.items.append(item)
             if progress is not None:
