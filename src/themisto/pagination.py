@@ -83,8 +83,8 @@ def count_pdf_pages(path: str) -> int:
 def convert_pdf_with_markers(path: str, settings: PaginationSettings) -> str:
     """Konvertiert ein PDF seitenweise und setzt vor jede Seite den Seitenmarker.
 
-    Die Textextraktion erfolgt pro Seite mit pdfplumber/pdfminer – derselben
-    Grundlage, die MarkItDown intern für Textseiten nutzt. Dieser Modus wird nur
+    Die Textextraktion erfolgt pro Seite mit pdfplumber und erkennt
+    zweispaltigen Satz (siehe :mod:`themisto.layout`). Dieser Modus wird nur
     verwendet, wenn der Nutzer die Seitenmarker-Option aktiviert hat.
 
     Returns:
@@ -95,11 +95,13 @@ def convert_pdf_with_markers(path: str, settings: PaginationSettings) -> str:
     """
     import pdfplumber
 
+    from .layout import extract_page_text
+
     chunks: list[str] = []
     with pdfplumber.open(path) as pdf:
         for idx, page in enumerate(pdf.pages):
             marker = page_marker(idx, settings)
-            text = page.extract_text() or ""
+            text = extract_page_text(page)
             text = text.strip()
             if text:
                 chunks.append(f"{marker}\n\n{text}")

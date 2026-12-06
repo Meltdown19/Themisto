@@ -87,6 +87,10 @@ Beispiel (Vorspann = 2, Startzahl = 30):
 --- [S. 31] ---
 ```
 
+Zweispaltige Seiten werden erkannt: Erst wird die linke, dann die rechte Spalte
+gelesen. Zeilen über die volle Breite (Titel, Abstract, Bildunterschriften)
+bleiben an ihrer Stelle. Einspaltige Seiten werden wie bisher verarbeitet.
+
 Andere Formate (Word, Excel, PowerPoint, HTML …) besitzen keine festen Seiten;
 dort wird die Option ignoriert und die Ausgabe bleibt in voller
 MarkItDown-Qualität.
