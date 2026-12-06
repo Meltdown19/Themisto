@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "themisto"
-version = "0.1.0"
+version = "0.75"
 description = "GUI-Anwendung für MarkItDown: Batch-Konvertierung von Dateien und Ordnern nach Markdown mit Drag & Drop"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -31,4 +31,4 @@ themisto-cli = "themisto.__main__:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-themisto = ["resources/*"]
+themisto = ["resources/*", "resources/icons/*"]

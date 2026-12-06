@@ -33,3 +33,12 @@ def resource_path(relative: str) -> Path:
 def splash_image() -> Path:
     """Pfad zur Pixelart des Ladescreens."""
     return resource_path("resources/splash.png")
+
+
+ICON_SIZES = (16, 24, 32, 48, 64, 128, 256)
+
+
+def icon_files() -> list[Path]:
+    """Alle vorhandenen Icon-PNGs (eine Datei je Größe)."""
+    files = [resource_path(f"resources/icons/icon-{s}.png") for s in ICON_SIZES]
+    return [f for f in files if f.exists()]

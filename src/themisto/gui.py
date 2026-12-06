@@ -414,6 +414,36 @@ def _common_root(files: list[Path]) -> Optional[Path]:
     return root if root.is_dir() else root.parent
 
 
+def _app_icon():
+    """Programm-Icon mit einer Pixelart-Datei je Größe (kein Weichzeichnen)."""
+    from PySide6.QtGui import QIcon
+
+    from .resources import icon_files
+
+    icon = QIcon()
+    for f in icon_files():
+        icon.addFile(str(f))
+    return icon
+
+
+def _set_windows_app_id() -> None:
+    """Windows: eigene AppUserModelID setzen.
+
+    Ohne sie gruppiert Windows das Fenster unter python.exe, und die Taskleiste
+    zeigt beim Start über ``python -m themisto`` das Python-Icon.
+    """
+    import sys
+
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Meltdown19.Themisto")
+    except Exception:
+        pass
+
+
 def run() -> int:
     """Startet die Qt-Anwendung (Splash zuerst) und liefert den Exit-Code."""
     import sys
@@ -421,8 +451,15 @@ def run() -> int:
     from .splash import SplashScreen
     from .style import apply_theme
 
+    _set_windows_app_id()
+
     app = QApplication.instance() or QApplication(sys.argv)
     app.setApplicationName("Themisto")
+    app.setApplicationVersion(__version__)
+    # Linux (GNOME/KDE, v. a. Wayland): ordnet das Fenster der Desktop-Datei
+    # themisto.desktop zu, damit Dock/Taskleiste das richtige Icon zeigen.
+    app.setDesktopFileName("themisto")
+    app.setWindowIcon(_app_icon())
 
     # System-Farbschema (hell/dunkel) erkennen und passendes Theme anwenden.
     theme = apply_theme(app)

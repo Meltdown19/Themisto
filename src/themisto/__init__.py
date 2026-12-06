@@ -1,6 +1,6 @@
 """Themisto — GUI für MarkItDown mit Drag & Drop und Stapelverarbeitung."""
 
-__version__ = "0.1.0"
+__version__ = "0.75"
 
 # Zentrale Projekt-Metadaten (von About-Dialog, Splash und README genutzt).
 __author__ = "Meltdown19"

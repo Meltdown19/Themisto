@@ -35,8 +35,8 @@ excludes = [
     "doctest",
 ]
 
-# Pixelart-Grafik des Ladescreens mit ins Bundle nehmen.
-datas += [("src/themisto/resources/splash.png", "themisto/resources")]
+# Ressourcen (Splash-Pixelart, Icons) mit ins Bundle nehmen.
+datas += [("src/themisto/resources", "themisto/resources")]
 
 block_cipher = None
 
@@ -72,4 +72,7 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
+    # Icon der Windows-.exe (Explorer, Taskleiste). Linux-Binaries haben kein
+    # eingebettetes Icon; dort setzt die App ihr Fenster-Icon selbst.
+    icon="src/themisto/resources/icon.ico",
 )

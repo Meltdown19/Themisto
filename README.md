@@ -54,6 +54,17 @@ python -m PyInstaller build.spec --clean --noconfirm
 Das Ergebnis liegt danach in `dist/` (`dist/Themisto` auf Linux,
 `dist/Themisto.exe` auf Windows).
 
+### Icon in Menü und Dock (Ubuntu/Linux)
+
+Linux-Binaries enthalten kein eingebettetes Icon. Damit Themisto mit Icon im
+Anwendungsmenü und im Dock erscheint, einmalig nach dem Build ausführen:
+
+```bash
+bash packaging/linux/install-desktop-entry.sh
+```
+
+Unter Windows ist das Icon direkt in der `.exe` enthalten.
+
 ### Beide Plattformen automatisch bauen (GitHub Actions)
 
 Dieses Repo enthält einen Workflow (`.github/workflows/build.yml`), der bei einem
@@ -62,8 +73,8 @@ Release-Artefakte bereitstellt — ohne dass du selbst einen Windows-Rechner
 brauchst.
 
 ```bash
-git tag v0.1.0
-git push origin v0.1.0
+git tag v0.75
+git push origin v0.75
 ```
 
 ## PDF-Layouterkennung
@@ -119,6 +130,12 @@ Abhängigkeiten):
 
 ```bash
 python scripts/gen_splash.py
+```
+
+Das Programm-Icon (Pixelart „M↓“) wird genauso erzeugt:
+
+```bash
+python scripts/gen_icon.py
 ```
 
 ## Lizenz
