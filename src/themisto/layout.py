@@ -363,8 +363,35 @@ def _text_share(box: Box, words: list[dict]) -> float:
     return sum(_area(_box(w)) for w in words if _center_inside(w, box)) / area
 
 
+def contains_prose(box: Box, words: list[dict]) -> bool:
+    """Liegt in ``box`` normaler Fließtext?
+
+    Diagramme enthalten nur kurze Beschriftungen. Fließtext erkennt man an
+    Zeilen mit vielen, dicht gesetzten Wörtern. Solche Bereiche dürfen nie als
+    Bild ausgeschnitten werden, sonst verschwindet der Text.
+    """
+    inside = [w for w in words if _center_inside(w, box)]
+    if len(inside) > 60:
+        return True
+    prose = 0
+    for ln in group_lines(inside):
+        if len(ln.words) < 6:
+            continue
+        span = max(w["x1"] for w in ln.words) - min(w["x0"] for w in ln.words)
+        filled = sum(w["x1"] - w["x0"] for w in ln.words)
+        if span > 0 and filled / span >= 0.6:
+            prose += 1
+            if prose >= 2:
+                return True
+    return False
+
+
 def find_figure_regions(page: Any, words: list[dict], avoid: list[Box]) -> list[Box]:
-    """Bereiche mit eingebetteten Bildern oder gezeichneten Diagrammen."""
+    """Bereiche mit eingebetteten Bildern oder gezeichneten Diagrammen.
+
+    Bereiche, in denen Fließtext liegt, werden verworfen: Das sind
+    Hintergrundbilder, Textkästen oder hinterlegte Absätze.
+    """
     page_area = _page_area(page)
     boxes: list[Box] = []
 
@@ -375,6 +402,8 @@ def find_figure_regions(page: Any, words: list[dict], avoid: list[Box]) -> list[
         # Großes Bild hinter Text = Seitenhintergrund, kein Inhalt.
         if words and _area(b) > 0.8 * page_area:
             continue
+        if contains_prose(b, words):
+            continue  # Bild liegt hinter Text (Kasten, Hintergrund)
         boxes.append(b)
 
     objs: list[tuple[Box, bool]] = []
@@ -391,9 +420,13 @@ def find_figure_regions(page: Any, words: list[dict], avoid: list[Box]) -> list[
             continue
         if _text_share(b, words) > _FIG_MAX_TEXT_SHARE:
             continue  # Textkasten, Codeblock, unterstrichene Links
+        if contains_prose(b, words):
+            continue
         boxes.append(b)
 
-    return _merge_boxes([b for b in boxes if not any(_intersects(b, a) for a in avoid)])
+    merged = _merge_boxes([b for b in boxes if not any(_intersects(b, a) for a in avoid)])
+    # Durch das Zusammenfassen kann ein Bereich doch Fließtext umschließen.
+    return [b for b in merged if not contains_prose(b, words)]
 
 
 # --- Formeln -------------------------------------------------------------------
@@ -408,18 +441,50 @@ def _is_neutral(c: str) -> bool:
     return c.isdigit() or c in "=+-−/*()[]{}.,;:!'|<>"
 
 
-def is_formula_line(line: Line) -> bool:
+def _font_key(fontname: Optional[str]) -> str:
+    """Schriftname ohne Subset-Präfix (``ABCDEF+``), kleingeschrieben."""
+    name = (fontname or "").lower()
+    return name.split("+", 1)[1] if "+" in name else name
+
+
+def body_fonts(words: list[dict]) -> frozenset[str]:
+    """Schriften des Fließtexts auf einer Seite.
+
+    Das ist die häufigste Schrift sowie jede Schrift mit mehr als 35 % der
+    Zeichen. Sie gelten nie als Mathe-Schrift, auch wenn ihr Name so aussieht
+    (z. B. „STIXTwoText“, „Cambria Math“ als Textschrift).
+    """
+    counts: dict[str, int] = {}
+    for w in words:
+        key = _font_key(w.get("fontname"))
+        counts[key] = counts.get(key, 0) + len(w["text"])
+    total = sum(counts.values())
+    if not total:
+        return frozenset()
+    top = max(counts, key=counts.get)
+    return frozenset({top} | {k for k, v in counts.items() if v / total > 0.35})
+
+
+_WORD_RE = re.compile(r"[^\W\d_]{5,}")
+
+
+def is_formula_line(line: Line, body: frozenset[str] = frozenset()) -> bool:
     """Eine Zeile gilt als Formel, wenn ihre Buchstaben überwiegend in
     Mathe-Schrift gesetzt sind oder sie viele Mathe-Operatoren enthält.
 
     Beispiel LaTeX ``E = mc² (1)``: E und mc sind in CMMI (Mathe-Kursiv),
     ``=``, ``2`` und ``(1)`` in CMR und zählen nicht mit -> Formel.
+
+    Nie als Formel gelten Zeilen mit drei oder mehr echten Wörtern (ab 5
+    Buchstaben) und Zeichen in einer Schrift aus ``body`` (Fließtextschrift).
     """
     if line.block is not None or not line.words:
         return False
+    if len(_WORD_RE.findall(" ".join(w["text"] for w in line.words))) >= 3:
+        return False  # Satz, keine Formel
     counted = font = sym = total = 0
     for w in line.words:
-        math_font = _is_math_font(w.get("fontname"))
+        math_font = _is_math_font(w.get("fontname")) and _font_key(w.get("fontname")) not in body
         for c in w["text"]:
             if c.isspace():
                 continue
@@ -452,7 +517,11 @@ def _alt_text(text: str, limit: int = 100) -> str:
 
 
 def mark_formulas(
-    lines: list[Line], renderer: PageRenderer, line_height: float, dpi: int
+    lines: list[Line],
+    renderer: PageRenderer,
+    line_height: float,
+    dpi: int,
+    body: frozenset[str] = frozenset(),
 ) -> list[Line]:
     """Ersetzt Gruppen aufeinanderfolgender Formelzeilen durch ein Bild.
 
@@ -490,7 +559,7 @@ def mark_formulas(
         return bool(a) and b.top - max(x.bottom for x in a) <= line_height
 
     for ln in lines:
-        if is_formula_line(ln):
+        if is_formula_line(ln, body):
             if group and not near(group + pending, ln):
                 flush()
             if pending and (group or near(pending, ln)):
@@ -717,6 +786,17 @@ def order_columns(lines: list[Line], gutter: float, post: Post = None) -> str:
 
 
 # --- Einstieg --------------------------------------------------------------------
+def _formulas_plausible(lines: list[Line], body: frozenset[str]) -> bool:
+    """Sicherheitsnetz: Würde mehr als ein Viertel der Textzeilen einer Seite
+    zur Formel, ist die Erkennung auf dieser Seite offensichtlich falsch. Dann
+    bleibt die ganze Seite Text."""
+    text_lines = [ln for ln in lines if ln.block is None]
+    if not text_lines:
+        return False
+    hits = sum(1 for ln in text_lines if is_formula_line(ln, body))
+    return hits <= 3 or hits / len(text_lines) <= 0.25
+
+
 def _page_words(page: Any) -> list[dict]:
     try:
         return page.extract_words(extra_attrs=["fontname"])
@@ -743,12 +823,16 @@ def extract_page_text(
     """
     opts = options or PdfOptions()
     words = _page_words(page)
+    body = body_fonts(words)
 
     blocks: list[tuple[Box, str]] = _find_tables(page)
 
     if renderer is not None and opts.figures:
-        for box in find_figure_regions(page, words, [b for b, _ in blocks]):
-            box = _pad(box, 2)
+        regions = [_pad(b, 2) for b in find_figure_regions(page, words, [b for b, _ in blocks])]
+        covered = sum(1 for w in words if any(_center_inside(w, b) for b in regions))
+        if words and covered > 40 and covered / len(words) > 0.3:
+            regions = []  # Sicherheitsnetz: zu viel Text würde zum Bild
+        for box in regions:
             link = renderer.crop(box, opts.figure_dpi, "abbildung")
             if link:
                 blocks.append((box, f"![Abbildung](<{link}>)"))
@@ -767,8 +851,10 @@ def extract_page_text(
 
     line_height = _line_height(lines)
     post: Post = None
-    if renderer is not None and opts.formulas:
-        post = lambda ls: mark_formulas(ls, renderer, line_height, opts.formula_dpi)  # noqa: E731
+    if renderer is not None and opts.formulas and _formulas_plausible(lines, body):
+        post = lambda ls: mark_formulas(  # noqa: E731
+            ls, renderer, line_height, opts.formula_dpi, body
+        )
 
     x0, _top, x1, _bottom = page.bbox
     gutter = find_gutter(lines, x0, x1)
