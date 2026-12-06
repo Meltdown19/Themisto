@@ -77,41 +77,67 @@ git tag v0.75
 git push origin v0.75
 ```
 
-## PDF-Layouterkennung
+## PDF-Pipeline
 
-Die Option **„PDF-Layout erkennen (Tabellen & zwei Spalten)"** ist standardmäßig
-aktiv. PDFs werden dann Seite für Seite gelesen:
+Mit **„PDF-Layout erkennen"** (Standard: an) laufen PDFs durch eine eigene
+Pipeline statt durch MarkItDown (`src/themisto/pdf/`):
 
-- Tabellen mit Linien oder Rahmen werden als Markdown-Tabellen übernommen, an
-  ihrer Stelle im Text. Die erste Zeile wird zur Kopfzeile.
-- Zweispaltige Seiten werden erst links, dann rechts gelesen.
+| Engine | Wann | Was sie kann |
+|---|---|---|
+| **PyMuPDF** (`pymupdf4llm`) | wenn installiert (Standard) | ML-Layoutanalyse: Lesereihenfolge auch bei mehrspaltigen Papers, GFM-Tabellen, Überschriften, Listen |
+| **pdfplumber** | Rückfall | regelbasiert: zwei Spalten, Tabellen mit Linien |
+| MarkItDown | letzter Rückfall | reiner Text |
 
-Dazu kommen drei Unteroptionen:
+Welche Engine eine Datei verarbeitet hat, steht in der Statuszeile, z. B.
+`→ Paper.md (PyMuPDF, 3 Abbildungen, 2 Seitenbilder)`.
 
-- **Grafiken als Bilder übernehmen** (Standard: an): Eingebettete Bilder und
-  gezeichnete Diagramme werden als PNG gespeichert und an ihrer Stelle
-  eingebunden. Die Bilder liegen im Ordner `<Name>_bilder` neben der
-  Markdown-Datei:
+Unteroptionen:
 
-  ```
-  Bericht.md
-  Bericht_bilder/s003-abbildung-1.png
-  ```
-  ```markdown
-  ![Abbildung](<Bericht_bilder/s003-abbildung-1.png>)
-  ```
-- **Formeln als Bilder übernehmen** (Standard: an): Abgesetzte Formeln in
-  Mathe-Schrift (LaTeX, Word-Formeleditor, MathType) werden als Bild
-  ausgeschnitten statt als Zeichensalat ausgegeben. Der erkannte Rohtext steht
-  im Alternativtext und bleibt so durchsuchbar. Formeln mitten im Satz bleiben
-  Text.
-- **Tabellen ohne Linien erkennen** (Standard: aus, experimentell): Findet
-  auch Tabellen, die nur durch Abstände in Spalten stehen. Übernommen werden
-  nur Tabellen ab 3×3 mit kurzen Zellen.
+- **Abbildungen exportieren**: eingebettete Bilder als PNG.
+- **Seitenbilder für Grafiken, Formeln & komplexe Tabellen**: Solche Seiten
+  werden zusätzlich mit 200 DPI als Ganzes gespeichert. Der Text bleibt
+  erhalten. Gedacht zum Nachsehen in Obsidian oder für ein Vision-LLM, das
+  daraus LaTeX, Mermaid oder Tabellen erzeugt. „Komplex" heißt: verbundene
+  Zellen, mindestens 6 Spalten oder 15 Zeilen, ohne Linien erkannt, oder von
+  PyMuPDF übersehen und nur von pdfplumber gefunden.
+- **Tabellen ohne Linien erkennen** (experimentell, Standard: aus).
+- **Obsidian-Format**: YAML-Frontmatter und `![[…]]`-Einbettungen.
 
-Die Erkennung arbeitet mit festen Regeln, ohne KI. Was sie nicht sicher
-erkennt, bleibt als normaler Text erhalten. Ist „PDF-Layout erkennen“ aus,
-gehen PDFs unverändert durch MarkItDown.
+Ausgabe für `Paper.pdf`:
+
+```
+Paper.md
+assets/Paper/fig_p003_01.png    Abbildung von Seite 3
+assets/Paper/page_005.png       Seitenbild von Seite 5
+```
+
+```markdown
+---
+title: "Graph Networks for Molecules"
+authors:
+  - "Anna Muster"
+year: 2023
+tags:
+  - "Graph-Neural-Networks"
+---
+
+… Text …
+
+*Seitenbild S. 5 (Formel):*
+
+![[assets/Paper/page_005.png]]
+```
+
+Frontmatter-Quellen: `title` aus den PDF-Metadaten, sonst der Text in der
+größten Schrift auf Seite 1, sonst die erste Überschrift, sonst der
+Dateiname. `authors` und `tags` (aus `keywords`) aus den Metadaten. `year`
+aus „©"/„Published …" auf Seite 1, sonst aus dem Erstellungsdatum. Fehlt ein
+Wert, bleibt das Feld leer.
+
+Am Zeilenende getrennte Wörter werden zusammengefügt (`Informa-`/`tion` →
+`Information`). Getrennt bleiben Ergänzungsstriche (`Ein- und Ausgang`),
+großgeschriebene Fortsetzungen (`Nord-Süd`) und Wörter, die schon Bindestriche
+enthalten (`state-of-the-art`).
 
 ## Seitenmarker (nur PDF)
 
@@ -164,4 +190,12 @@ python scripts/gen_icon.py
 
 ## Lizenz
 
-MIT — siehe [LICENSE](LICENSE).
+Themisto selbst steht unter der MIT-Lizenz, siehe [LICENSE](LICENSE).
+
+**Hinweis zu PyMuPDF:** Die PDF-Engine nutzt PyMuPDF und pymupdf4llm. Beide
+stehen unter der **GNU AGPL v3** (alternativ kommerzielle Lizenz von Artifex).
+Für die eigene Nutzung ist das unproblematisch. Wird die gebaute Executable an
+andere weitergegeben, gelten für das Gesamtpaket die AGPL-Pflichten,
+insbesondere die Bereitstellung des Quellcodes. Ohne PyMuPDF läuft Themisto
+mit der pdfplumber-Engine weiter (`pip uninstall pymupdf4llm pymupdf
+pymupdf-layout`).

@@ -76,7 +76,7 @@ class MainWindow(QMainWindow):
     def __init__(self, theme=None) -> None:
         super().__init__()
         self.setWindowTitle(f"Themisto {__version__} — MarkItDown GUI")
-        self.resize(800, 680)
+        self.resize(820, 740)
 
         # Zustand
         self._theme = theme  # aktuell angewendetes Theme (für Dialoge)
@@ -132,19 +132,25 @@ class MainWindow(QMainWindow):
         opt_row.addStretch(1)
         root.addLayout(opt_row)
 
-        # PDF-Layouterkennung (Tabellen + zwei Spalten)
-        self.chk_layout = QCheckBox("PDF-Layout erkennen (Tabellen & zwei Spalten)")
+        # PDF-Pipeline
+        from .pdf import ENGINE_LABELS, engine_order
+
+        engines = engine_order("auto")
+        engine_text = ENGINE_LABELS[engines[0]] if engines else "keine"
+        self.chk_layout = QCheckBox("PDF-Layout erkennen (Lesereihenfolge, Spalten, Tabellen)")
         self.chk_layout.setChecked(True)
         layout_help = self._make_help_button(
-            "Liest PDFs Seite für Seite mit Layouterkennung:\n\n"
-            "• Tabellen mit Linien/Rahmen werden als Markdown-Tabellen "
-            "übernommen.\n"
-            "• Zweispaltige Seiten werden erst links, dann rechts gelesen.\n"
-            "• Grafiken und Formeln: siehe die Optionen darunter.\n\n"
-            "Ausgeschaltet: PDFs gehen unverändert durch MarkItDown.\n"
-            "Mit Seitenmarkern ist die Erkennung immer aktiv."
+            "Liest PDFs mit Layoutanalyse statt als reinen Text:\n\n"
+            "• Mehrspaltige Seiten in der richtigen Lesereihenfolge\n"
+            "• Tabellen als Markdown-Tabellen (GitHub-Format)\n"
+            "• Überschriften, Listen, fett/kursiv\n"
+            "• Am Zeilenende getrennte Wörter werden zusammengefügt\n\n"
+            "Engine: PyMuPDF (pymupdf4llm), falls installiert, sonst die "
+            "einfachere pdfplumber-Erkennung. Welche Engine eine Datei "
+            "verarbeitet hat, steht in der Statuszeile.\n\n"
+            "Ausgeschaltet: PDFs gehen unverändert durch MarkItDown."
         )
-        layout_note = QLabel("(nur PDF)")
+        layout_note = QLabel(f"(nur PDF · Engine: {engine_text})")
         layout_note.setObjectName("hint")
         layout_row = QHBoxLayout()
         layout_row.addWidget(self.chk_layout)
@@ -154,49 +160,74 @@ class MainWindow(QMainWindow):
         root.addLayout(layout_row)
 
         # Unteroptionen der Layouterkennung (eingerückt)
-        self.chk_figures = QCheckBox("Grafiken als Bilder übernehmen")
+        self.chk_figures = QCheckBox("Abbildungen exportieren")
         self.chk_figures.setChecked(True)
         figures_help = self._make_help_button(
-            "Bilder und Diagramme im PDF werden als PNG-Dateien gespeichert und "
-            "an ihrer Stelle im Text eingebunden.\n\n"
-            "Beispiel für „Bericht.pdf“:\n"
-            "  Bericht.md\n"
-            "  Bericht_bilder/s003-abbildung-1.png\n\n"
-            "Im Text steht dann:  ![Abbildung](<Bericht_bilder/s003-abbildung-1.png>)\n\n"
-            "Beschriftungen innerhalb eines Diagramms sind danach Teil des Bildes."
+            "In das PDF eingebettete Bilder und Diagramme werden als PNG "
+            "gespeichert und an ihrer Stelle eingebunden.\n\n"
+            "Beispiel für „Paper.pdf“:\n"
+            "  Paper.md\n"
+            "  assets/Paper/fig_p003_01.png\n\n"
+            "Im Text (Obsidian-Format):  ![[assets/Paper/fig_p003_01.png]]"
         )
-        figures_note = QLabel("→ Ordner „<Name>_bilder“ neben der .md-Datei")
+        figures_note = QLabel("→ assets/<Name>/fig_pXXX_NN.png")
         figures_note.setObjectName("hint")
 
-        self.chk_formulas = QCheckBox("Formeln als Bilder übernehmen")
-        self.chk_formulas.setChecked(True)
-        formulas_help = self._make_help_button(
-            "Abgesetzte Formeln (eigene Zeile, Mathe-Schrift wie bei LaTeX oder "
-            "dem Word-Formeleditor) werden als Bild ausgeschnitten, statt als "
-            "unleserlicher Zeichensalat im Text zu landen.\n\n"
-            "Im Text steht dann z. B.:\n"
-            "  ![Formel: E = mc2](<Bericht_bilder/s005-formel-1.png>)\n\n"
-            "Formeln mitten im Satz bleiben Text."
+        self.chk_renders = QCheckBox("Seitenbilder für Grafiken, Formeln & komplexe Tabellen")
+        self.chk_renders.setChecked(True)
+        renders_help = self._make_help_button(
+            "Seiten mit Diagrammen, Formeln oder komplexen Tabellen (verbundene "
+            "Zellen, sehr breit, ohne Linien) werden zusätzlich als ganzes Bild "
+            "gespeichert (200 DPI). Der Text der Seite bleibt erhalten.\n\n"
+            "Wozu: In Obsidian siehst du die Originalseite neben dem Text, und "
+            "ein Vision-LLM kann daraus Formeln (LaTeX), Diagramme (Mermaid) "
+            "oder Tabellen sauber abschreiben.\n\n"
+            "Unter der Seite steht dann z. B.:\n"
+            "  *Seitenbild S. 5 (Formel):*\n"
+            "  ![[assets/Paper/page_005.png]]"
         )
-        formulas_note = QLabel("→ abgesetzte Formeln, nicht Formeln im Satz")
-        formulas_note.setObjectName("hint")
+        renders_note = QLabel("→ assets/<Name>/page_XXX.png, 200 DPI")
+        renders_note.setObjectName("hint")
 
         self.chk_borderless = QCheckBox("Tabellen ohne Linien erkennen (experimentell)")
         borderless_help = self._make_help_button(
-            "Erkennt zusätzlich Tabellen, die nur durch Abstände in Spalten "
-            "angeordnet sind, ohne Linien oder Rahmen.\n\n"
-            "Übernommen werden nur Tabellen mit mindestens 3 Zeilen und "
-            "3 Spalten und kurzen Zellen.\n\n"
+            "Sucht zusätzlich Tabellen, die nur durch Abstände ausgerichtet "
+            "sind, ohne Linien oder Rahmen.\n\n"
+            "Übernommen werden nur Tabellen ab 3 Zeilen und 3 Spalten mit "
+            "kurzen Zellen. Solche Seiten bekommen außerdem ein Seitenbild, "
+            "weil die Struktur unsicher ist.\n\n"
             "Experimentell: Gelegentlich wird Text, der zufällig in Spalten "
             "steht, als Tabelle ausgegeben. Bei Problemen ausschalten."
         )
         borderless_note = QLabel("→ standardmäßig aus")
         borderless_note.setObjectName("hint")
 
+        self.chk_obsidian = QCheckBox("Obsidian-Format")
+        self.chk_obsidian.setChecked(True)
+        obsidian_help = self._make_help_button(
+            "Für Obsidian optimierte Ausgabe:\n\n"
+            "• YAML-Frontmatter am Dateianfang:\n"
+            "  ---\n"
+            "  title: \"Titel des Papers\"\n"
+            "  authors:\n"
+            "    - \"Anna Muster\"\n"
+            "  year: 2024\n"
+            "  tags:\n"
+            "    - \"machine-learning\"\n"
+            "  ---\n"
+            "  (aus PDF-Metadaten und Seite 1; fehlende Werte bleiben leer)\n\n"
+            "• Bilder als  ![[assets/Paper/page_005.png]]\n\n"
+            "Ausgeschaltet: Standard-Markdown  ![Seite 5](<assets/Paper/page_005.png>)  "
+            "und kein Frontmatter."
+        )
+        obsidian_note = QLabel("→ Frontmatter + ![[…]]-Einbettungen")
+        obsidian_note.setObjectName("hint")
+
         for chk, help_btn, note in (
             (self.chk_figures, figures_help, figures_note),
-            (self.chk_formulas, formulas_help, formulas_note),
+            (self.chk_renders, renders_help, renders_note),
             (self.chk_borderless, borderless_help, borderless_note),
+            (self.chk_obsidian, obsidian_help, obsidian_note),
         ):
             row = QHBoxLayout()
             row.setContentsMargins(26, 0, 0, 0)
@@ -299,7 +330,7 @@ class MainWindow(QMainWindow):
 
     def _update_pdf_options(self, *_args) -> None:
         active = self.chk_layout.isChecked() or self.chk_pages.isChecked()
-        for chk in (self.chk_figures, self.chk_formulas, self.chk_borderless):
+        for chk in (self.chk_figures, self.chk_renders, self.chk_borderless, self.chk_obsidian):
             chk.setEnabled(active)
 
     def _make_help_button(self, text: str):
@@ -376,8 +407,10 @@ class MainWindow(QMainWindow):
             pdf_layout=self.chk_layout.isChecked(),
             pdf_options=PdfOptions(
                 figures=self.chk_figures.isChecked(),
-                formulas=self.chk_formulas.isChecked(),
+                formulas=self.chk_renders.isChecked(),
+                page_renders=self.chk_renders.isChecked(),
                 borderless_tables=self.chk_borderless.isChecked(),
+                obsidian=self.chk_obsidian.isChecked(),
             ),
         )
         self._worker.progress.connect(self._on_progress)

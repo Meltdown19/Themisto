@@ -20,6 +20,12 @@ for pkg in (
     "pdfplumber",
     "pypdfium2",
     "pypdfium2_raw",
+    # PyMuPDF-Engine: native MuPDF-Bibliothek, pymupdf4llm und die
+    # ML-Layoutanalyse samt Modelldateien und ONNX-Laufzeit.
+    "pymupdf",
+    "pymupdf4llm",
+    "pymupdf_layout",
+    "onnxruntime",
 ):
     try:
         d, b, h = collect_all(pkg)

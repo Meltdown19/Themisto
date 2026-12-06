@@ -15,6 +15,12 @@ keywords = ["markdown", "markitdown", "gui", "converter", "batch"]
 dependencies = [
     "PySide6>=6.6",
     "markitdown[all]>=0.1.1",
+    # PDF-Layoutanalyse (Lesereihenfolge, Tabellen, Abbildungen, Seitenbilder).
+    # Lizenz: AGPL-3.0 oder kommerziell (Artifex). Ab 1.27 inkl. PyMuPDF Layout.
+    # PyMuPDF 2.x unterstützt Python 3.10 nicht mehr, daher dort < 2.
+    "pymupdf4llm>=1.27,<2; python_version < '3.11'",
+    "pymupdf4llm>=1.27; python_version >= '3.11'",
+    "pdfplumber>=0.11",
 ]
 
 [project.optional-dependencies]

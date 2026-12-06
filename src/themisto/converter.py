@@ -19,7 +19,8 @@ from markitdown import (
 )
 
 from .layout import AssetWriter, PdfOptions
-from .pagination import PaginationSettings, convert_pdf
+from .pagination import PaginationSettings
+from .pdf import ENGINE_LABELS, convert_document, safe_name
 
 # Dateiendungen, die MarkItDown typischerweise verarbeiten kann. Wird nur zum
 # Vorfiltern beim rekursiven Einsammeln von Ordnern genutzt; die eigentliche
@@ -199,12 +200,12 @@ class ThemistoConverter:
     ) -> ConversionItem:
         """Konvertiert eine einzelne Datei und schreibt die Markdown-Ausgabe.
 
-        PDFs laufen durch Themistos Layouterkennung (Tabellen, Grafiken,
-        Formeln, zwei Spalten), wenn ``pdf_layout`` gesetzt ist oder
-        Seitenmarker aktiviert sind. Grafiken und Formeln landen als PNG im
-        Ordner ``<Name>_bilder`` neben der Markdown-Datei. Mit aktiver
-        ``pagination`` steht vor jeder Seite ``--- [S. X] ---``.
-        Alle anderen Formate gehen unverändert durch MarkItDown.
+        PDFs laufen durch die PDF-Pipeline (:mod:`themisto.pdf`), wenn
+        ``pdf_layout`` gesetzt ist oder Seitenmarker aktiviert sind.
+        Abbildungen und Seitenbilder landen in ``assets/<Name>/`` neben der
+        Markdown-Datei. Mit aktiver ``pagination`` steht vor jeder Seite
+        ``--- [S. X] ---``. Alle anderen Formate gehen unverändert durch
+        MarkItDown.
         """
         item = ConversionItem(source=source)
         assets: Optional[AssetWriter] = None
@@ -216,38 +217,52 @@ class ThemistoConverter:
             use_markers = is_pdf and pagination is not None and pagination.enabled
             opts = pdf_options or PdfOptions()
             markdown: Optional[str] = None
+            info = ""
 
-            assets_dir = target.with_name(f"{target.stem}_bilder")
+            folder = safe_name(target.stem)
+            assets_dir = target.parent / "assets" / folder
             if is_pdf and overwrite and assets_dir.is_dir():
                 # Bilder einer früheren Konvertierung dieser .md-Datei ersetzen.
                 shutil.rmtree(assets_dir)
 
             if is_pdf and (use_markers or pdf_layout):
-                if opts.figures or opts.formulas:
-                    assets = AssetWriter(assets_dir, assets_dir.name)
-                if use_markers:
-                    markdown = convert_pdf(str(source), pagination, opts, assets)
-                else:
-                    try:
-                        markdown = convert_pdf(str(source), None, opts, assets)
-                    except Exception:
-                        markdown = None  # Rückfall auf MarkItDown
-                    if markdown is not None and not markdown.strip():
-                        markdown = None  # z. B. Scan ohne Textebene
-                    if markdown is None and assets is not None:
+                if opts.figures or opts.formulas or opts.page_renders:
+                    assets = AssetWriter(
+                        assets_dir, f"assets/{folder}", obsidian=opts.obsidian
+                    )
+                try:
+                    res = convert_document(
+                        str(source),
+                        pagination=pagination if use_markers else None,
+                        options=opts,
+                        assets=assets,
+                        fallback_title=source.stem,
+                    )
+                    markdown = res.markdown
+                    parts = [ENGINE_LABELS.get(res.engine, res.engine)]
+                    if res.figures:
+                        parts.append(f"{res.figures} Abbildungen")
+                    if res.page_images:
+                        parts.append(f"{res.page_images} Seitenbilder")
+                    info = " (" + ", ".join(parts) + ")"
+                except Exception:
+                    if use_markers:
+                        raise  # Seitenmarker kann MarkItDown nicht liefern
+                    markdown = None  # Rückfall auf MarkItDown
+                    if assets is not None:
                         assets.discard()
             if markdown is None:
                 result = self._md.convert(str(source))
                 markdown = result.markdown or ""
+                if is_pdf and (use_markers or pdf_layout):
+                    info = " (MarkItDown)"
 
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(markdown, encoding="utf-8")
 
             item.status = Status.SUCCESS
             item.output_path = target
-            item.message = f"→ {target.name}"
-            if assets is not None and assets.count:
-                item.message += f" (+{assets.count} Bilder)"
+            item.message = f"→ {target.name}{info}"
         except UnsupportedFormatException as exc:
             item.status = Status.SKIPPED
             item.message = f"Nicht unterstütztes Format: {exc}"

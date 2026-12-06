@@ -5,9 +5,13 @@ Pro Seite werden erkannt und an ihrer Position in den Text eingesetzt:
 - Tabellen mit Linien/Rahmen -> Markdown-Tabelle
 - Tabellen ohne Linien (optional, experimentell) -> Markdown-Tabelle
 - Grafiken (eingebettete Bilder und gezeichnete Diagramme) -> PNG-Datei
-  plus ``![Abbildung](…)``
+  plus Einbettung (siehe :meth:`AssetWriter.embed`)
 - abgesetzte Formeln (eigene Zeile, Mathe-Schriften) -> PNG-Datei plus
-  ``![Formel: …](…)``
+  Einbettung mit dem Rohtext als durchsuchbarer Notiz
+
+Dieses Modul ist die pdfplumber-Engine (Rückfall, wenn PyMuPDF fehlt).
+Die Hilfsfunktionen für Schriften, Formeln und Fließtext nutzt auch die
+PyMuPDF-Engine (:mod:`themisto.pdf.pymupdf_engine`).
 - zweispaltiger Satz -> erst linke, dann rechte Spalte
 
 Alles beruht auf Regeln, nicht auf KI. Wo eine Regel nicht greift, bleibt der
@@ -63,41 +67,96 @@ _MATH_SYMBOLS = set("∑∏∐∫∬∭∮√∛∞∂∇±∓×÷≤≥≠≈�
 
 @dataclass
 class PdfOptions:
-    """Was die Layouterkennung zusätzlich zu Text und Spalten erkennen soll."""
+    """Optionen der PDF-Pipeline (beide Engines).
 
+    - ``engine``: ``"auto"`` (PyMuPDF, falls installiert, sonst pdfplumber),
+      ``"pymupdf"`` oder ``"pdfplumber"``.
+    - ``figures``: eingebettete Abbildungen als PNG exportieren.
+    - ``formulas``: Formeln behandeln. PyMuPDF-Engine: Seiten mit Formeln
+      bekommen ein Seitenbild. pdfplumber-Engine: Formeln werden ausgeschnitten.
+    - ``page_renders``: Seitenbilder (``page_dpi``) für Seiten mit Grafiken,
+      Formeln oder komplexen Tabellen, für die Nachbearbeitung (Obsidian,
+      Vision-LLM).
+    - ``borderless_tables``: auch Tabellen ohne Linien suchen (experimentell).
+    - ``obsidian``: YAML-Frontmatter und ``![[…]]``-Einbettungen.
+    """
+
+    engine: str = "auto"
     figures: bool = True
     formulas: bool = True
+    page_renders: bool = True
     borderless_tables: bool = False
-    figure_dpi: int = 150
+    obsidian: bool = True
+    figure_dpi: int = 200
     formula_dpi: int = 220
+    page_dpi: int = 200
 
 
 class AssetWriter:
-    """Speichert ausgeschnittene Bilder in einen Ordner neben der .md-Datei.
+    """Speichert Bilder eines Dokuments in seinen Asset-Ordner.
 
     Der Ordner wird erst beim ersten Bild angelegt, damit PDFs ohne Grafiken
-    keinen leeren Ordner hinterlassen.
+    keinen leeren Ordner hinterlassen. ``link_prefix`` ist der Pfad relativ
+    zur Markdown-Datei, z. B. ``assets/Bericht``.
+
+    Mit ``obsidian=True`` erzeugt :meth:`embed` Obsidian-Einbettungen
+    (``![[assets/Bericht/page_003.png]]``), sonst Standard-Markdown.
     """
 
-    def __init__(self, directory: Path, link_prefix: str) -> None:
+    def __init__(self, directory: Path, link_prefix: str, *, obsidian: bool = False) -> None:
         self.directory = directory
         self.link_prefix = link_prefix
+        self.obsidian = obsidian
         self.count = 0
         self._created = False
         self._numbers: dict[str, int] = {}
 
-    def save(self, image: Any, page_no: int, kind: str) -> str:
-        """Speichert ein Bild und liefert den relativen Link dazu."""
-        key = f"s{page_no:03d}-{kind}"
-        n = self._numbers.get(key, 0) + 1
-        self._numbers[key] = n
-        name = f"{key}-{n}.png"
+    def _ensure_dir(self) -> None:
         if not self._created:
             self.directory.mkdir(parents=True, exist_ok=True)
             self._created = True
-        image.save(str(self.directory / name), format="PNG")
+
+    def _link(self, name: str) -> str:
         self.count += 1
         return f"{self.link_prefix}/{name}"
+
+    def next_name(self, page_no: int, kind: str) -> str:
+        """Fortlaufender Dateiname je Seite und Art, z. B. ``fig_p003_01.png``."""
+        key = f"{kind}_p{page_no:03d}"
+        n = self._numbers.get(key, 0) + 1
+        self._numbers[key] = n
+        return f"{key}_{n:02d}.png"
+
+    def save(self, image: Any, page_no: int, kind: str) -> str:
+        """Speichert ein PIL-Bild und liefert den relativen Link dazu."""
+        name = self.next_name(page_no, kind)
+        self._ensure_dir()
+        image.save(str(self.directory / name), format="PNG")
+        return self._link(name)
+
+    def save_bytes(self, data: bytes, name: str) -> str:
+        """Schreibt fertige PNG-Daten (z. B. ein Seitenbild) unter ``name``."""
+        self._ensure_dir()
+        (self.directory / name).write_bytes(data)
+        return self._link(name)
+
+    def add_file(self, source: Path, name: str) -> str:
+        """Verschiebt eine bereits erzeugte Bilddatei in den Asset-Ordner."""
+        self._ensure_dir()
+        shutil.move(str(source), str(self.directory / name))
+        return self._link(name)
+
+    def embed(self, link: str, alt: str = "", note: str = "") -> str:
+        """Markdown zum Einbetten eines Bildes.
+
+        ``note`` (z. B. der Rohtext einer Formel) bleibt durchsuchbar: in
+        Obsidian als unsichtbarer Kommentar ``%% … %%``, sonst im Alt-Text.
+        """
+        if self.obsidian:
+            md = f"![[{link}]]"
+            return f"{md} %%{note}%%" if note else md
+        label = f"{alt}: {note}" if alt and note else (alt or note)
+        return f"![{label}](<{link}>)"
 
     def discard(self) -> None:
         """Entfernt alle in diesem Lauf gespeicherten Bilder wieder."""
@@ -542,10 +601,10 @@ def mark_formulas(
             max(w["x1"] for w in words),
             max(w["bottom"] for w in words),
         )
-        link = renderer.crop(_pad(box, 3), dpi, "formel")
+        link = renderer.crop(_pad(box, 3), dpi, "formula")
         if link:
-            alt = _alt_text(" ".join(ln.text() for ln in group))
-            md = f"![Formel: {alt}](<{link}>)" if alt else f"![Formel](<{link}>)"
+            raw = _alt_text(" ".join(ln.text() for ln in group))
+            md = renderer.writer.embed(link, "Formel", raw)
             out.append(Line(top=box[1], bottom=box[3], block=md, x0=box[0], x1=box[2]))
         else:
             out.extend(group)  # Speichern fehlgeschlagen: Text behalten
@@ -833,9 +892,9 @@ def extract_page_text(
         if words and covered > 40 and covered / len(words) > 0.3:
             regions = []  # Sicherheitsnetz: zu viel Text würde zum Bild
         for box in regions:
-            link = renderer.crop(box, opts.figure_dpi, "abbildung")
+            link = renderer.crop(box, opts.figure_dpi, "fig")
             if link:
-                blocks.append((box, f"![Abbildung](<{link}>)"))
+                blocks.append((box, renderer.writer.embed(link, "Abbildung")))
 
     if opts.borderless_tables:
         blocks += _find_borderless_tables(page, [b for b, _ in blocks])
