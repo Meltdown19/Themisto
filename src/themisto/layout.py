@@ -37,14 +37,82 @@ _PARAGRAPH_GAP = 0.7
 
 @dataclass
 class Line:
-    """Eine Textzeile aus Wörtern mit ähnlicher vertikaler Position."""
+    """Eine Textzeile aus Wörtern mit ähnlicher vertikaler Position.
+
+    Eine erkannte Tabelle wird ebenfalls als ``Line`` geführt (``table`` ist
+    dann das fertige Markdown, ``x0``/``x1`` ihre horizontale Ausdehnung). So
+    landet sie in der Lesereihenfolge an ihrer Position auf der Seite.
+    """
 
     top: float
     bottom: float
     words: list[dict] = field(default_factory=list)
+    table: Optional[str] = None
+    x0: float = 0.0
+    x1: float = 0.0
 
     def text(self) -> str:
+        if self.table is not None:
+            return self.table
         return " ".join(w["text"] for w in sorted(self.words, key=lambda w: w["x0"]))
+
+
+def _cell(value: Optional[str]) -> str:
+    """Zellinhalt für Markdown: Umbrüche zu Leerzeichen, ``|`` escapen."""
+    return " ".join((value or "").split()).replace("|", "\\|")
+
+
+def table_to_markdown(rows: list[list[Optional[str]]]) -> Optional[str]:
+    """Wandelt Tabellenzeilen (wie von pdfplumber) in eine Markdown-Tabelle.
+
+    Die erste Zeile wird zur Kopfzeile. Leere Zeilen und Spalten entfallen.
+
+    Returns:
+        Markdown oder ``None``, wenn weniger als 2 Zeilen oder 2 Spalten übrig
+        bleiben (z. B. ein bloßer Rahmen um einen Absatz).
+    """
+    clean = [[_cell(c) for c in row] for row in rows if row and any(_cell(c) for c in row)]
+    if len(clean) < 2:
+        return None
+    ncols = max(len(r) for r in clean)
+    clean = [r + [""] * (ncols - len(r)) for r in clean]
+    keep = [j for j in range(ncols) if any(r[j] for r in clean)]
+    if len(keep) < 2:
+        return None
+    clean = [[r[j] for j in keep] for r in clean]
+
+    header, *body = clean
+    out = ["| " + " | ".join(header) + " |", "| " + " | ".join("---" for _ in header) + " |"]
+    out += ["| " + " | ".join(r) + " |" for r in body]
+    return "\n".join(out)
+
+
+def _find_tables(page: Any) -> list[tuple[tuple[float, float, float, float], str]]:
+    """Findet Tabellen mit Linien/Rahmen über pdfplumber.
+
+    Returns:
+        Liste aus (bbox, markdown). bbox = (x0, top, x1, bottom).
+    """
+    try:
+        found = page.find_tables()
+    except Exception:
+        return []
+    tables = []
+    for t in found:
+        try:
+            md = table_to_markdown(t.extract())
+        except Exception:
+            continue
+        if md:
+            tables.append((tuple(t.bbox), md))
+    return tables
+
+
+def _inside(word: dict, bbox: tuple[float, float, float, float]) -> bool:
+    cx = (word["x0"] + word["x1"]) / 2
+    cy = (word["top"] + word["bottom"]) / 2
+    x0, top, x1, bottom = bbox
+    return x0 <= cx <= x1 and top <= cy <= bottom
 
 
 def group_lines(words: list[dict], y_tolerance: float = 3.0) -> list[Line]:
@@ -62,6 +130,8 @@ def group_lines(words: list[dict], y_tolerance: float = 3.0) -> list[Line]:
 
 def _line_intervals(line: Line) -> list[list[float]]:
     """Horizontal belegte Bereiche einer Zeile (Wörter leicht verbreitert)."""
+    if line.table is not None:
+        return [[line.x0, line.x1]]
     ivs = sorted(
         (
             w["x0"] - (w["bottom"] - w["top"]) * _PAD_FACTOR,
@@ -154,7 +224,13 @@ def _render(lines: list[Line], line_height: float) -> str:
     for ln in lines:
         if prev is not None:
             gap = ln.top - prev.bottom
-            parts.append("\n\n" if gap > _PARAGRAPH_GAP * line_height else "\n")
+            # Tabellen brauchen in Markdown eine Leerzeile davor und danach.
+            is_break = (
+                ln.table is not None
+                or prev.table is not None
+                or gap > _PARAGRAPH_GAP * line_height
+            )
+            parts.append("\n\n" if is_break else "\n")
         parts.append(ln.text())
         prev = ln
     return "".join(parts)
@@ -162,7 +238,7 @@ def _render(lines: list[Line], line_height: float) -> str:
 
 def order_columns(lines: list[Line], gutter: float) -> str:
     """Liest Spaltenblöcke links-dann-rechts, volle Zeilen an ihrer Position."""
-    line_height = median([ln.bottom - ln.top for ln in lines]) or 10.0
+    line_height = _line_height(lines)
 
     # Blöcke: ("full", [Zeilen]) oder ("cols", linke Zeilen, rechte Zeilen)
     blocks: list[tuple] = []
@@ -182,6 +258,10 @@ def order_columns(lines: list[Line], gutter: float) -> str:
                 blocks[-1][1].append(ln)
             else:
                 blocks.append(("full", [ln]))
+            continue
+        if ln.table is not None:
+            # Tabelle innerhalb einer Spalte: als Ganzes dieser Spalte zuordnen.
+            (left if (ln.x0 + ln.x1) / 2 < gutter else right).append(ln)
             continue
         lw = [w for w in ln.words if (w["x0"] + w["x1"]) / 2 < gutter]
         rw = [w for w in ln.words if (w["x0"] + w["x1"]) / 2 >= gutter]
@@ -204,20 +284,40 @@ def order_columns(lines: list[Line], gutter: float) -> str:
     return "\n\n".join(t for t in out if t.strip())
 
 
-def extract_page_text(page: Any) -> str:
-    """Spaltenbewusste Textextraktion für eine pdfplumber-Seite.
+def _line_height(lines: list[Line]) -> float:
+    heights = [ln.bottom - ln.top for ln in lines if ln.table is None]
+    return (median(heights) if heights else 0.0) or 10.0
 
-    Fällt auf ``page.extract_text()`` zurück, wenn keine zwei Spalten erkannt
-    werden. Einspaltige Seiten verhalten sich damit wie bisher.
+
+def extract_page_text(page: Any) -> str:
+    """Layoutbewusste Textextraktion für eine pdfplumber-Seite.
+
+    - Tabellen mit Linien/Rahmen werden als Markdown-Tabellen ausgegeben, an
+      ihrer Position im Text.
+    - Zweispaltige Seiten werden Spalte für Spalte gelesen.
+    - Einspaltige Seiten ohne Tabelle verhalten sich wie ``extract_text()``.
     """
+    tables = _find_tables(page)
     try:
         words = page.extract_words()
     except Exception:
         words = []
-    if words:
-        lines = group_lines(words)
-        x0, _top, x1, _bottom = page.bbox
-        gutter = find_gutter(lines, x0, x1)
-        if gutter is not None:
-            return order_columns(lines, gutter)
-    return page.extract_text() or ""
+    if tables:
+        words = [w for w in words if not any(_inside(w, bbox) for bbox, _ in tables)]
+
+    lines = group_lines(words)
+    lines += [
+        Line(top=bbox[1], bottom=bbox[3], table=md, x0=bbox[0], x1=bbox[2])
+        for bbox, md in tables
+    ]
+    lines.sort(key=lambda ln: ln.top)
+    if not lines:
+        return page.extract_text() or ""
+
+    x0, _top, x1, _bottom = page.bbox
+    gutter = find_gutter(lines, x0, x1)
+    if gutter is not None:
+        return order_columns(lines, gutter)
+    if not tables:
+        return page.extract_text() or ""
+    return _render(lines, _line_height(lines))

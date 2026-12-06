@@ -17,6 +17,7 @@ Beispiel: roman_prefix=2, start=30, 6 physische Seiten
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Optional
 
 
 @dataclass
@@ -80,15 +81,12 @@ def count_pdf_pages(path: str) -> int:
         return 0
 
 
-def convert_pdf_with_markers(path: str, settings: PaginationSettings) -> str:
-    """Konvertiert ein PDF seitenweise und setzt vor jede Seite den Seitenmarker.
+def convert_pdf(path: str, settings: Optional[PaginationSettings] = None) -> str:
+    """Konvertiert ein PDF seitenweise mit Layouterkennung.
 
-    Die Textextraktion erfolgt pro Seite mit pdfplumber und erkennt
-    zweispaltigen Satz (siehe :mod:`themisto.layout`). Dieser Modus wird nur
-    verwendet, wenn der Nutzer die Seitenmarker-Option aktiviert hat.
-
-    Returns:
-        Das zusammengesetzte Markdown mit Markerzeilen.
+    Pro Seite werden Tabellen als Markdown-Tabellen übernommen und zweispaltige
+    Seiten spaltenweise gelesen (siehe :mod:`themisto.layout`). Sind
+    ``settings`` aktiviert, steht vor jeder Seite ``--- [S. X] ---``.
 
     Raises:
         Gibt Importfehler weiter, falls pdfplumber nicht verfügbar ist.
@@ -97,17 +95,22 @@ def convert_pdf_with_markers(path: str, settings: PaginationSettings) -> str:
 
     from .layout import extract_page_text
 
+    with_markers = settings is not None and settings.enabled
     chunks: list[str] = []
     with pdfplumber.open(path) as pdf:
         for idx, page in enumerate(pdf.pages):
-            marker = page_marker(idx, settings)
-            text = extract_page_text(page)
-            text = text.strip()
-            if text:
-                chunks.append(f"{marker}\n\n{text}")
-            else:
+            text = extract_page_text(page).strip()
+            if with_markers:
+                marker = page_marker(idx, settings)
                 # Leere/graphische Seite: Marker trotzdem setzen, damit die
                 # Seitenzählung stimmt.
-                chunks.append(marker)
+                chunks.append(f"{marker}\n\n{text}" if text else marker)
+            elif text:
+                chunks.append(text)
             page.close()
     return "\n\n".join(chunks).strip() + "\n"
+
+
+def convert_pdf_with_markers(path: str, settings: PaginationSettings) -> str:
+    """Wie :func:`convert_pdf`, mit Seitenmarkern."""
+    return convert_pdf(path, settings)

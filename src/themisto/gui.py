@@ -131,6 +131,26 @@ class MainWindow(QMainWindow):
         opt_row.addStretch(1)
         root.addLayout(opt_row)
 
+        # PDF-Layouterkennung (Tabellen + zwei Spalten)
+        self.chk_layout = QCheckBox("PDF-Layout erkennen (Tabellen & zwei Spalten)")
+        self.chk_layout.setChecked(True)
+        layout_help = self._make_help_button(
+            "Liest PDFs Seite für Seite mit Layouterkennung:\n\n"
+            "• Tabellen mit Linien/Rahmen werden als Markdown-Tabellen "
+            "übernommen.\n"
+            "• Zweispaltige Seiten werden erst links, dann rechts gelesen.\n\n"
+            "Ausgeschaltet: PDFs gehen unverändert durch MarkItDown.\n"
+            "Mit Seitenmarkern ist die Erkennung immer aktiv."
+        )
+        layout_note = QLabel("(nur PDF)")
+        layout_note.setObjectName("hint")
+        layout_row = QHBoxLayout()
+        layout_row.addWidget(self.chk_layout)
+        layout_row.addWidget(layout_help)
+        layout_row.addWidget(layout_note)
+        layout_row.addStretch(1)
+        root.addLayout(layout_row)
+
         # Seitenmarker-Option (nur PDF)
         self.chk_pages = QCheckBox("Seitenmarker einfügen  --- [S. X] ---")
         page_help = self._make_help_button(
@@ -288,6 +308,7 @@ class MainWindow(QMainWindow):
             input_root=input_root,
             overwrite=self.chk_overwrite.isChecked(),
             pagination_map=pagination_map,
+            pdf_layout=self.chk_layout.isChecked(),
         )
         self._worker.progress.connect(self._on_progress)
         self._worker.finished_batch.connect(self._on_finished)

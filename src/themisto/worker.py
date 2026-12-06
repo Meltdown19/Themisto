@@ -29,6 +29,7 @@ class ConversionWorker(QThread):
         overwrite: bool = False,
         enable_plugins: bool = False,
         pagination_map: Optional[dict] = None,
+        pdf_layout: bool = True,
         parent=None,
     ) -> None:
         super().__init__(parent)
@@ -38,6 +39,7 @@ class ConversionWorker(QThread):
         self._overwrite = overwrite
         self._enable_plugins = enable_plugins
         self._pagination_map = pagination_map or {}
+        self._pdf_layout = pdf_layout
         self._cancel = False
 
     def cancel(self) -> None:
@@ -66,6 +68,7 @@ class ConversionWorker(QThread):
                 input_root=self._input_root,
                 overwrite=self._overwrite,
                 pagination=pagination,
+                pdf_layout=self._pdf_layout,
             )
             result.items.append(item)
             self._emit_progress(index, total, item)

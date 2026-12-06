@@ -66,6 +66,18 @@ git tag v0.1.0
 git push origin v0.1.0
 ```
 
+## PDF-Layouterkennung
+
+Die Option **„PDF-Layout erkennen (Tabellen & zwei Spalten)"** ist standardmäßig
+aktiv. PDFs werden dann Seite für Seite gelesen:
+
+- Tabellen mit Linien oder Rahmen werden als Markdown-Tabellen übernommen, an
+  ihrer Stelle im Text. Die erste Zeile wird zur Kopfzeile.
+- Zweispaltige Seiten werden erst links, dann rechts gelesen.
+
+Tabellen ohne jede Linie werden nicht als Tabelle erkannt. Ist die Option aus,
+gehen PDFs unverändert durch MarkItDown.
+
 ## Seitenmarker (nur PDF)
 
 Optional kann vor jede PDF-Seite eine Zeile `--- [S. X] ---` eingefügt werden.

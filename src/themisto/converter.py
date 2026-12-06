@@ -17,7 +17,7 @@ from markitdown import (
     UnsupportedFormatException,
 )
 
-from .pagination import PaginationSettings, convert_pdf_with_markers
+from .pagination import PaginationSettings, convert_pdf
 
 # Dateiendungen, die MarkItDown typischerweise verarbeiten kann. Wird nur zum
 # Vorfiltern beim rekursiven Einsammeln von Ordnern genutzt; die eigentliche
@@ -192,23 +192,30 @@ class ThemistoConverter:
         input_root: Optional[Path] = None,
         overwrite: bool = False,
         pagination: Optional[PaginationSettings] = None,
+        pdf_layout: bool = True,
     ) -> ConversionItem:
         """Konvertiert eine einzelne Datei und schreibt die Markdown-Ausgabe.
 
-        Ist ``pagination`` aktiviert und die Quelle ein PDF, wird das Dokument
-        seitenweise verarbeitet und vor jede Seite ``--- [S. X] ---`` gesetzt.
-        Für alle anderen Formate bleibt die MarkItDown-Ausgabe unverändert.
+        PDFs laufen durch Themistos Layouterkennung (Tabellen, zwei Spalten),
+        wenn ``pdf_layout`` gesetzt ist oder Seitenmarker aktiviert sind. Mit
+        aktiver ``pagination`` steht vor jeder Seite ``--- [S. X] ---``.
+        Alle anderen Formate gehen unverändert durch MarkItDown.
         """
         item = ConversionItem(source=source)
         try:
-            use_markers = (
-                pagination is not None
-                and pagination.enabled
-                and source.suffix.lower() == ".pdf"
-            )
+            is_pdf = source.suffix.lower() == ".pdf"
+            use_markers = is_pdf and pagination is not None and pagination.enabled
+            markdown: Optional[str] = None
             if use_markers:
-                markdown = convert_pdf_with_markers(str(source), pagination)
-            else:
+                markdown = convert_pdf(str(source), pagination)
+            elif is_pdf and pdf_layout:
+                try:
+                    markdown = convert_pdf(str(source))
+                except Exception:
+                    markdown = None  # Rückfall auf MarkItDown
+                if markdown is not None and not markdown.strip():
+                    markdown = None  # z. B. Scan ohne Textebene
+            if markdown is None:
                 result = self._md.convert(str(source))
                 markdown = result.markdown or ""
 
@@ -240,6 +247,7 @@ class ThemistoConverter:
         input_root: Optional[Path] = None,
         overwrite: bool = False,
         pagination: Optional[PaginationSettings] = None,
+        pdf_layout: bool = True,
         progress: Optional[Callable[[int, int, ConversionItem], None]] = None,
         should_cancel: Optional[Callable[[], bool]] = None,
     ) -> BatchResult:
@@ -267,6 +275,7 @@ class ThemistoConverter:
                 input_root=input_root,
                 overwrite=overwrite,
                 pagination=pagination,
+                pdf_layout=pdf_layout,
             )
             result.items.append(item)
             if progress is not None:
