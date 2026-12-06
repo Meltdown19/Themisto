@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
 
 from . import __version__
 from .converter import ConversionItem, Status, collect_files
+from .layout import PdfOptions
 from .worker import ConversionWorker
 
 # Status-Symbol je nach Ergebnis.
@@ -75,7 +76,7 @@ class MainWindow(QMainWindow):
     def __init__(self, theme=None) -> None:
         super().__init__()
         self.setWindowTitle(f"Themisto {__version__} — MarkItDown GUI")
-        self.resize(760, 580)
+        self.resize(800, 680)
 
         # Zustand
         self._theme = theme  # aktuell angewendetes Theme (für Dialoge)
@@ -138,7 +139,8 @@ class MainWindow(QMainWindow):
             "Liest PDFs Seite für Seite mit Layouterkennung:\n\n"
             "• Tabellen mit Linien/Rahmen werden als Markdown-Tabellen "
             "übernommen.\n"
-            "• Zweispaltige Seiten werden erst links, dann rechts gelesen.\n\n"
+            "• Zweispaltige Seiten werden erst links, dann rechts gelesen.\n"
+            "• Grafiken und Formeln: siehe die Optionen darunter.\n\n"
             "Ausgeschaltet: PDFs gehen unverändert durch MarkItDown.\n"
             "Mit Seitenmarkern ist die Erkennung immer aktiv."
         )
@@ -150,6 +152,59 @@ class MainWindow(QMainWindow):
         layout_row.addWidget(layout_note)
         layout_row.addStretch(1)
         root.addLayout(layout_row)
+
+        # Unteroptionen der Layouterkennung (eingerückt)
+        self.chk_figures = QCheckBox("Grafiken als Bilder übernehmen")
+        self.chk_figures.setChecked(True)
+        figures_help = self._make_help_button(
+            "Bilder und Diagramme im PDF werden als PNG-Dateien gespeichert und "
+            "an ihrer Stelle im Text eingebunden.\n\n"
+            "Beispiel für „Bericht.pdf“:\n"
+            "  Bericht.md\n"
+            "  Bericht_bilder/s003-abbildung-1.png\n\n"
+            "Im Text steht dann:  ![Abbildung](<Bericht_bilder/s003-abbildung-1.png>)\n\n"
+            "Beschriftungen innerhalb eines Diagramms sind danach Teil des Bildes."
+        )
+        figures_note = QLabel("→ Ordner „<Name>_bilder“ neben der .md-Datei")
+        figures_note.setObjectName("hint")
+
+        self.chk_formulas = QCheckBox("Formeln als Bilder übernehmen")
+        self.chk_formulas.setChecked(True)
+        formulas_help = self._make_help_button(
+            "Abgesetzte Formeln (eigene Zeile, Mathe-Schrift wie bei LaTeX oder "
+            "dem Word-Formeleditor) werden als Bild ausgeschnitten, statt als "
+            "unleserlicher Zeichensalat im Text zu landen.\n\n"
+            "Im Text steht dann z. B.:\n"
+            "  ![Formel: E = mc2](<Bericht_bilder/s005-formel-1.png>)\n\n"
+            "Formeln mitten im Satz bleiben Text."
+        )
+        formulas_note = QLabel("→ abgesetzte Formeln, nicht Formeln im Satz")
+        formulas_note.setObjectName("hint")
+
+        self.chk_borderless = QCheckBox("Tabellen ohne Linien erkennen (experimentell)")
+        borderless_help = self._make_help_button(
+            "Erkennt zusätzlich Tabellen, die nur durch Abstände in Spalten "
+            "angeordnet sind, ohne Linien oder Rahmen.\n\n"
+            "Übernommen werden nur Tabellen mit mindestens 3 Zeilen und "
+            "3 Spalten und kurzen Zellen.\n\n"
+            "Experimentell: Gelegentlich wird Text, der zufällig in Spalten "
+            "steht, als Tabelle ausgegeben. Bei Problemen ausschalten."
+        )
+        borderless_note = QLabel("→ standardmäßig aus")
+        borderless_note.setObjectName("hint")
+
+        for chk, help_btn, note in (
+            (self.chk_figures, figures_help, figures_note),
+            (self.chk_formulas, formulas_help, formulas_note),
+            (self.chk_borderless, borderless_help, borderless_note),
+        ):
+            row = QHBoxLayout()
+            row.setContentsMargins(26, 0, 0, 0)
+            row.addWidget(chk)
+            row.addWidget(help_btn)
+            row.addWidget(note)
+            row.addStretch(1)
+            root.addLayout(row)
 
         # Seitenmarker-Option (nur PDF)
         self.chk_pages = QCheckBox("Seitenmarker einfügen  --- [S. X] ---")
@@ -169,6 +224,11 @@ class MainWindow(QMainWindow):
         page_row.addWidget(page_note)
         page_row.addStretch(1)
         root.addLayout(page_row)
+
+        # Unteroptionen nur aktiv, wenn die Layouterkennung läuft.
+        self.chk_layout.toggled.connect(self._update_pdf_options)
+        self.chk_pages.toggled.connect(self._update_pdf_options)
+        self._update_pdf_options()
 
         # Ausgabeordner
         out_row = QHBoxLayout()
@@ -236,6 +296,11 @@ class MainWindow(QMainWindow):
         from .about import AboutDialog
 
         AboutDialog(self, theme=self._theme).exec()
+
+    def _update_pdf_options(self, *_args) -> None:
+        active = self.chk_layout.isChecked() or self.chk_pages.isChecked()
+        for chk in (self.chk_figures, self.chk_formulas, self.chk_borderless):
+            chk.setEnabled(active)
 
     def _make_help_button(self, text: str):
         """Kleines rundes „?“-Symbol mit Hinweistext (Tooltip + Klick)."""
@@ -309,6 +374,11 @@ class MainWindow(QMainWindow):
             overwrite=self.chk_overwrite.isChecked(),
             pagination_map=pagination_map,
             pdf_layout=self.chk_layout.isChecked(),
+            pdf_options=PdfOptions(
+                figures=self.chk_figures.isChecked(),
+                formulas=self.chk_formulas.isChecked(),
+                borderless_tables=self.chk_borderless.isChecked(),
+            ),
         )
         self._worker.progress.connect(self._on_progress)
         self._worker.finished_batch.connect(self._on_finished)

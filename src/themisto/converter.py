@@ -6,6 +6,7 @@ damit er eigenständig getestet und wiederverwendet werden kann.
 from __future__ import annotations
 
 import os
+import shutil
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -17,6 +18,7 @@ from markitdown import (
     UnsupportedFormatException,
 )
 
+from .layout import AssetWriter, PdfOptions
 from .pagination import PaginationSettings, convert_pdf
 
 # Dateiendungen, die MarkItDown typischerweise verarbeiten kann. Wird nur zum
@@ -193,41 +195,59 @@ class ThemistoConverter:
         overwrite: bool = False,
         pagination: Optional[PaginationSettings] = None,
         pdf_layout: bool = True,
+        pdf_options: Optional[PdfOptions] = None,
     ) -> ConversionItem:
         """Konvertiert eine einzelne Datei und schreibt die Markdown-Ausgabe.
 
-        PDFs laufen durch Themistos Layouterkennung (Tabellen, zwei Spalten),
-        wenn ``pdf_layout`` gesetzt ist oder Seitenmarker aktiviert sind. Mit
-        aktiver ``pagination`` steht vor jeder Seite ``--- [S. X] ---``.
+        PDFs laufen durch Themistos Layouterkennung (Tabellen, Grafiken,
+        Formeln, zwei Spalten), wenn ``pdf_layout`` gesetzt ist oder
+        Seitenmarker aktiviert sind. Grafiken und Formeln landen als PNG im
+        Ordner ``<Name>_bilder`` neben der Markdown-Datei. Mit aktiver
+        ``pagination`` steht vor jeder Seite ``--- [S. X] ---``.
         Alle anderen Formate gehen unverändert durch MarkItDown.
         """
         item = ConversionItem(source=source)
+        assets: Optional[AssetWriter] = None
         try:
+            target = _resolve_output_path(
+                source, output_dir, input_root=input_root, overwrite=overwrite
+            )
             is_pdf = source.suffix.lower() == ".pdf"
             use_markers = is_pdf and pagination is not None and pagination.enabled
+            opts = pdf_options or PdfOptions()
             markdown: Optional[str] = None
-            if use_markers:
-                markdown = convert_pdf(str(source), pagination)
-            elif is_pdf and pdf_layout:
-                try:
-                    markdown = convert_pdf(str(source))
-                except Exception:
-                    markdown = None  # Rückfall auf MarkItDown
-                if markdown is not None and not markdown.strip():
-                    markdown = None  # z. B. Scan ohne Textebene
+
+            assets_dir = target.with_name(f"{target.stem}_bilder")
+            if is_pdf and overwrite and assets_dir.is_dir():
+                # Bilder einer früheren Konvertierung dieser .md-Datei ersetzen.
+                shutil.rmtree(assets_dir)
+
+            if is_pdf and (use_markers or pdf_layout):
+                if opts.figures or opts.formulas:
+                    assets = AssetWriter(assets_dir, assets_dir.name)
+                if use_markers:
+                    markdown = convert_pdf(str(source), pagination, opts, assets)
+                else:
+                    try:
+                        markdown = convert_pdf(str(source), None, opts, assets)
+                    except Exception:
+                        markdown = None  # Rückfall auf MarkItDown
+                    if markdown is not None and not markdown.strip():
+                        markdown = None  # z. B. Scan ohne Textebene
+                    if markdown is None and assets is not None:
+                        assets.discard()
             if markdown is None:
                 result = self._md.convert(str(source))
                 markdown = result.markdown or ""
 
-            target = _resolve_output_path(
-                source, output_dir, input_root=input_root, overwrite=overwrite
-            )
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(markdown, encoding="utf-8")
 
             item.status = Status.SUCCESS
             item.output_path = target
             item.message = f"→ {target.name}"
+            if assets is not None and assets.count:
+                item.message += f" (+{assets.count} Bilder)"
         except UnsupportedFormatException as exc:
             item.status = Status.SKIPPED
             item.message = f"Nicht unterstütztes Format: {exc}"
@@ -237,6 +257,8 @@ class ThemistoConverter:
         except Exception as exc:  # pragma: no cover - letzte Absicherung
             item.status = Status.FAILED
             item.message = f"Unerwarteter Fehler: {exc}"
+        if item.status is not Status.SUCCESS and assets is not None:
+            assets.discard()  # keine verwaisten Bilder ohne .md-Datei
         return item
 
     def convert_batch(
@@ -248,6 +270,7 @@ class ThemistoConverter:
         overwrite: bool = False,
         pagination: Optional[PaginationSettings] = None,
         pdf_layout: bool = True,
+        pdf_options: Optional[PdfOptions] = None,
         progress: Optional[Callable[[int, int, ConversionItem], None]] = None,
         should_cancel: Optional[Callable[[], bool]] = None,
     ) -> BatchResult:
@@ -276,6 +299,7 @@ class ThemistoConverter:
                 overwrite=overwrite,
                 pagination=pagination,
                 pdf_layout=pdf_layout,
+                pdf_options=pdf_options,
             )
             result.items.append(item)
             if progress is not None:

@@ -11,7 +11,16 @@ from PyInstaller.utils.hooks import collect_all, collect_submodules
 # MarkItDown und einige seiner Abhängigkeiten laden Daten/Submodule dynamisch.
 # collect_all stellt sicher, dass diese im Bundle landen.
 datas, binaries, hiddenimports = [], [], []
-for pkg in ("markitdown", "magika", "charset_normalizer"):
+# pdfplumber/pypdfium2 rendern die PDF-Seiten, aus denen Grafiken und Formeln
+# ausgeschnitten werden; pypdfium2_raw enthält die native pdfium-Bibliothek.
+for pkg in (
+    "markitdown",
+    "magika",
+    "charset_normalizer",
+    "pdfplumber",
+    "pypdfium2",
+    "pypdfium2_raw",
+):
     try:
         d, b, h = collect_all(pkg)
         datas += d

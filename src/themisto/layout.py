@@ -1,98 +1,258 @@
-"""Spaltenerkennung für PDF-Seiten.
+"""Layouterkennung für PDF-Seiten.
 
-pdfplumbers ``extract_text()`` sortiert Zeichen nur nach Höhe und dann nach
-x-Position. Bei zweispaltigem Satz werden dadurch die Zeilen beider Spalten,
-die auf gleicher Höhe liegen, zu einer Zeile verschmolzen.
+Pro Seite werden erkannt und an ihrer Position in den Text eingesetzt:
 
-Dieses Modul sucht stattdessen den leeren vertikalen Streifen zwischen zwei
-Spalten (den Spaltenzwischenraum) und liest erst die linke, dann die rechte
-Spalte. Zeilen über die volle Breite (Titel, Abstract, Bildunterschriften)
-bleiben an ihrer Position und trennen die Spaltenblöcke voneinander.
+- Tabellen mit Linien/Rahmen -> Markdown-Tabelle
+- Tabellen ohne Linien (optional, experimentell) -> Markdown-Tabelle
+- Grafiken (eingebettete Bilder und gezeichnete Diagramme) -> PNG-Datei
+  plus ``![Abbildung](…)``
+- abgesetzte Formeln (eigene Zeile, Mathe-Schriften) -> PNG-Datei plus
+  ``![Formel: …](…)``
+- zweispaltiger Satz -> erst linke, dann rechte Spalte
 
-Die Kernfunktionen arbeiten auf einfachen Wort-Dictionaries
-(``text``, ``x0``, ``x1``, ``top``, ``bottom``), wie sie
-``pdfplumber.Page.extract_words()`` liefert. Dadurch sind sie ohne PDF testbar.
+Alles beruht auf Regeln, nicht auf KI. Wo eine Regel nicht greift, bleibt der
+Inhalt als normaler Text erhalten. Schlägt das Speichern eines Bildes fehl,
+bleibt ebenfalls der Text stehen, damit nichts verloren geht.
+
+Die Kernfunktionen arbeiten auf einfachen Dictionaries (``text``, ``x0``,
+``x1``, ``top``, ``bottom``, optional ``fontname``), wie sie pdfplumber
+liefert. Dadurch sind sie ohne echtes PDF testbar.
 """
 from __future__ import annotations
 
 import math
+import re
+import shutil
 from dataclasses import dataclass, field
+from pathlib import Path
 from statistics import median
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
+Box = tuple[float, float, float, float]  # (x0, top, x1, bottom)
+
+# --- Spaltenerkennung ------------------------------------------------------
 # Wörter werden um diesen Anteil ihrer Höhe seitlich "aufgeblasen", damit
 # normale Wortabstände als belegt gelten und nur echte Spaltenzwischenräume
 # frei bleiben.
 _PAD_FACTOR = 0.4
 # Gesuchter Bereich für den Spaltenzwischenraum (Anteil der Seitenbreite).
 _GUTTER_SEARCH = (0.25, 0.75)
-# Höchstens dieser Anteil der Zeilen darf den Zwischenraum überqueren
-# (Titel, Kopf-/Fußzeilen). Mehr deutet auf einspaltigen Text hin.
+# Höchstens dieser Anteil der Zeilen darf den Zwischenraum überqueren.
 _MAX_CROSSING_RATIO = 0.3
 # Mindestanzahl Zeilen je Spalte, damit eine Seite als zweispaltig gilt.
 _MIN_SIDE_LINES = 5
 # Vertikaler Abstand (in Zeilenhöhen), ab dem ein neuer Absatz beginnt.
 _PARAGRAPH_GAP = 0.7
 
+# --- Grafiken --------------------------------------------------------------
+_FIG_MIN_W, _FIG_MIN_H = 40.0, 30.0   # kleinere Objekte: Logos, Aufzählungszeichen
+_FIG_CLUSTER_PAD = 8.0                # Abstand, bis zu dem Zeichenobjekte zusammengehören
+_FIG_MAX_PAGE_SHARE = 0.85            # größer: Seitenrahmen/Hintergrund
+_FIG_MAX_TEXT_SHARE = 0.3             # mehr Text: Textkasten/Codeblock, keine Grafik
+
+# --- Formeln ---------------------------------------------------------------
+# Teilstrings typischer Mathe-Schriften (LaTeX, Word, MathType, STIX …).
+_MATH_FONT_HINTS = (
+    "cmmi", "cmsy", "cmex", "cmbsy", "msam", "msbm", "eufm", "rsfs", "esint",
+    "wasy", "math", "stix", "symbol", "mtsy", "mtmi", "mtex", "euclid",
+)
+# Operatoren, die in normalem Fließtext kaum vorkommen. Griechische Buchstaben
+# fehlen bewusst, sonst würde griechischer Text als Formel gelten.
+_MATH_SYMBOLS = set("∑∏∐∫∬∭∮√∛∞∂∇±∓×÷≤≥≠≈≅≡∝∈∉∋⊂⊃⊆⊇∪∩∧∨∀∃∄⇒⇐⇔↦⟨⟩‖")
+
+
+@dataclass
+class PdfOptions:
+    """Was die Layouterkennung zusätzlich zu Text und Spalten erkennen soll."""
+
+    figures: bool = True
+    formulas: bool = True
+    borderless_tables: bool = False
+    figure_dpi: int = 150
+    formula_dpi: int = 220
+
+
+class AssetWriter:
+    """Speichert ausgeschnittene Bilder in einen Ordner neben der .md-Datei.
+
+    Der Ordner wird erst beim ersten Bild angelegt, damit PDFs ohne Grafiken
+    keinen leeren Ordner hinterlassen.
+    """
+
+    def __init__(self, directory: Path, link_prefix: str) -> None:
+        self.directory = directory
+        self.link_prefix = link_prefix
+        self.count = 0
+        self._created = False
+        self._numbers: dict[str, int] = {}
+
+    def save(self, image: Any, page_no: int, kind: str) -> str:
+        """Speichert ein Bild und liefert den relativen Link dazu."""
+        key = f"s{page_no:03d}-{kind}"
+        n = self._numbers.get(key, 0) + 1
+        self._numbers[key] = n
+        name = f"{key}-{n}.png"
+        if not self._created:
+            self.directory.mkdir(parents=True, exist_ok=True)
+            self._created = True
+        image.save(str(self.directory / name), format="PNG")
+        self.count += 1
+        return f"{self.link_prefix}/{name}"
+
+    def discard(self) -> None:
+        """Entfernt alle in diesem Lauf gespeicherten Bilder wieder."""
+        if self._created:
+            shutil.rmtree(self.directory, ignore_errors=True)
+            self._created = False
+        self.count = 0
+
+
+class PageRenderer:
+    """Rendert eine PDF-Seite einmal je Auflösung und schneidet Bereiche aus."""
+
+    def __init__(self, page: Any, writer: Optional[AssetWriter], page_no: int) -> None:
+        self.page = page
+        self.writer = writer
+        self.page_no = page_no
+        self._cache: dict[int, tuple] = {}
+
+    def _rendered(self, dpi: int) -> tuple:
+        if dpi not in self._cache:
+            pimg = self.page.to_image(resolution=dpi)
+            img = pimg.original
+            base = tuple(getattr(pimg, "bbox", None) or self.page.bbox)
+            scale = getattr(pimg, "scale", None) or img.width / (base[2] - base[0])
+            self._cache[dpi] = (img, base, scale)
+        return self._cache[dpi]
+
+    def crop(self, bbox: Box, dpi: int, kind: str) -> Optional[str]:
+        """Speichert den Bereich ``bbox`` als PNG. ``None`` bei Fehler."""
+        if self.writer is None:
+            return None
+        try:
+            img, base, scale = self._rendered(dpi)
+            px0, ptop, px1, pbottom = self.page.bbox
+            x0, top = max(bbox[0], px0), max(bbox[1], ptop)
+            x1, bottom = min(bbox[2], px1), min(bbox[3], pbottom)
+            box = (
+                max(0, int((x0 - base[0]) * scale)),
+                max(0, int((top - base[1]) * scale)),
+                min(img.width, int(math.ceil((x1 - base[0]) * scale))),
+                min(img.height, int(math.ceil((bottom - base[1]) * scale))),
+            )
+            if box[2] - box[0] < 2 or box[3] - box[1] < 2:
+                return None
+            return self.writer.save(img.crop(box), self.page_no, kind)
+        except Exception:
+            return None
+
 
 @dataclass
 class Line:
-    """Eine Textzeile aus Wörtern mit ähnlicher vertikaler Position.
+    """Eine Textzeile oder ein fertiger Block (Tabelle, Grafik, Formel).
 
-    Eine erkannte Tabelle wird ebenfalls als ``Line`` geführt (``table`` ist
-    dann das fertige Markdown, ``x0``/``x1`` ihre horizontale Ausdehnung). So
-    landet sie in der Lesereihenfolge an ihrer Position auf der Seite.
+    Bei einem Block enthält ``block`` das fertige Markdown, und ``x0``/``x1``
+    geben seine horizontale Ausdehnung an. So landet er in der Lesereihenfolge
+    an seiner Position auf der Seite.
     """
 
     top: float
     bottom: float
     words: list[dict] = field(default_factory=list)
-    table: Optional[str] = None
+    block: Optional[str] = None
     x0: float = 0.0
     x1: float = 0.0
 
     def text(self) -> str:
-        if self.table is not None:
-            return self.table
+        if self.block is not None:
+            return self.block
         return " ".join(w["text"] for w in sorted(self.words, key=lambda w: w["x0"]))
 
 
+# --- Hilfsfunktionen für Rechtecke ------------------------------------------
+def _box(obj: dict) -> Box:
+    return (obj["x0"], obj["top"], obj["x1"], obj["bottom"])
+
+
+def _area(b: Box) -> float:
+    return max(0.0, b[2] - b[0]) * max(0.0, b[3] - b[1])
+
+
+def _intersects(a: Box, b: Box) -> bool:
+    return a[0] <= b[2] and b[0] <= a[2] and a[1] <= b[3] and b[1] <= a[3]
+
+
+def _union(a: Box, b: Box) -> Box:
+    return (min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3]))
+
+
+def _pad(b: Box, p: float) -> Box:
+    return (b[0] - p, b[1] - p, b[2] + p, b[3] + p)
+
+
+def _center_inside(obj: dict, b: Box) -> bool:
+    cx = (obj["x0"] + obj["x1"]) / 2
+    cy = (obj["top"] + obj["bottom"]) / 2
+    return b[0] <= cx <= b[2] and b[1] <= cy <= b[3]
+
+
+def _merge_boxes(boxes: list[Box]) -> list[Box]:
+    """Fasst sich überlappende Rechtecke zusammen, bis keine mehr überlappen."""
+    boxes = list(boxes)
+    changed = True
+    while changed:
+        changed = False
+        out: list[Box] = []
+        for b in boxes:
+            for i, o in enumerate(out):
+                if _intersects(b, o):
+                    out[i] = _union(b, o)
+                    changed = True
+                    break
+            else:
+                out.append(b)
+        boxes = out
+    return boxes
+
+
+def _page_area(page: Any) -> float:
+    return _area(tuple(page.bbox)) or 1.0
+
+
+# --- Tabellen ----------------------------------------------------------------
 def _cell(value: Optional[str]) -> str:
     """Zellinhalt für Markdown: Umbrüche zu Leerzeichen, ``|`` escapen."""
     return " ".join((value or "").split()).replace("|", "\\|")
 
 
-def table_to_markdown(rows: list[list[Optional[str]]]) -> Optional[str]:
-    """Wandelt Tabellenzeilen (wie von pdfplumber) in eine Markdown-Tabelle.
-
-    Die erste Zeile wird zur Kopfzeile. Leere Zeilen und Spalten entfallen.
-
-    Returns:
-        Markdown oder ``None``, wenn weniger als 2 Zeilen oder 2 Spalten übrig
-        bleiben (z. B. ein bloßer Rahmen um einen Absatz).
-    """
+def _clean_rows(rows: list[list[Optional[str]]]) -> list[list[str]]:
+    """Leere Zeilen und Spalten entfernen, Zeilen auf gleiche Länge bringen."""
     clean = [[_cell(c) for c in row] for row in rows if row and any(_cell(c) for c in row)]
-    if len(clean) < 2:
-        return None
+    if not clean:
+        return []
     ncols = max(len(r) for r in clean)
     clean = [r + [""] * (ncols - len(r)) for r in clean]
     keep = [j for j in range(ncols) if any(r[j] for r in clean)]
-    if len(keep) < 2:
-        return None
-    clean = [[r[j] for j in keep] for r in clean]
+    return [[r[j] for j in keep] for r in clean]
 
+
+def table_to_markdown(rows: list[list[Optional[str]]]) -> Optional[str]:
+    """Wandelt Tabellenzeilen (wie von pdfplumber) in eine Markdown-Tabelle.
+
+    Die erste Zeile wird zur Kopfzeile. Liefert ``None`` bei weniger als
+    2 Zeilen oder 2 Spalten (z. B. ein Rahmen um einen einzelnen Absatz).
+    """
+    clean = _clean_rows(rows)
+    if len(clean) < 2 or len(clean[0]) < 2:
+        return None
     header, *body = clean
     out = ["| " + " | ".join(header) + " |", "| " + " | ".join("---" for _ in header) + " |"]
     out += ["| " + " | ".join(r) + " |" for r in body]
     return "\n".join(out)
 
 
-def _find_tables(page: Any) -> list[tuple[tuple[float, float, float, float], str]]:
-    """Findet Tabellen mit Linien/Rahmen über pdfplumber.
-
-    Returns:
-        Liste aus (bbox, markdown). bbox = (x0, top, x1, bottom).
-    """
+def _find_tables(page: Any) -> list[tuple[Box, str]]:
+    """Tabellen mit Linien/Rahmen (pdfplumber-Standard)."""
     try:
         found = page.find_tables()
     except Exception:
@@ -108,29 +268,288 @@ def _find_tables(page: Any) -> list[tuple[tuple[float, float, float, float], str
     return tables
 
 
-def _inside(word: dict, bbox: tuple[float, float, float, float]) -> bool:
-    cx = (word["x0"] + word["x1"]) / 2
-    cy = (word["top"] + word["bottom"]) / 2
-    x0, top, x1, bottom = bbox
-    return x0 <= cx <= x1 and top <= cy <= bottom
+def plausible_borderless_table(rows: list[list[Optional[str]]]) -> bool:
+    """Prüft, ob eine Tabelle ohne Linien wirklich wie eine Tabelle aussieht.
+
+    Die Text-Strategie von pdfplumber findet auch in normalem Fließtext
+    "Spalten". Deshalb nur kurze Zellen, mindestens 3x3 und gut gefüllt.
+    """
+    clean = _clean_rows(rows)
+    if len(clean) < 3 or len(clean[0]) < 3:
+        return False
+    cells = [c for r in clean for c in r]
+    filled = [c for c in cells if c]
+    if len(filled) / len(cells) < 0.5:
+        return False
+    long_cells = sum(1 for c in filled if len(c) > 40)
+    return long_cells / len(filled) <= 0.2
 
 
-def group_lines(words: list[dict], y_tolerance: float = 3.0) -> list[Line]:
-    """Fasst Wörter mit nahezu gleicher Oberkante zu Zeilen zusammen."""
+def _find_borderless_tables(page: Any, avoid: list[Box]) -> list[tuple[Box, str]]:
+    settings = {
+        "vertical_strategy": "text",
+        "horizontal_strategy": "text",
+        "snap_tolerance": 3,
+        "join_tolerance": 3,
+        "intersection_tolerance": 5,
+        "min_words_vertical": 3,
+        "min_words_horizontal": 2,
+    }
+    try:
+        found = page.find_tables(table_settings=settings)
+    except Exception:
+        return []
+    page_area = _page_area(page)
+    result = []
+    for t in found:
+        b = tuple(t.bbox)
+        if _area(b) > 0.7 * page_area or any(_intersects(b, a) for a in avoid):
+            continue
+        try:
+            rows = t.extract()
+        except Exception:
+            continue
+        if not plausible_borderless_table(rows):
+            continue
+        md = table_to_markdown(rows)
+        if md:
+            result.append((b, md))
+    return result
+
+
+# --- Grafiken ----------------------------------------------------------------
+def _cluster_drawings(objs: list[tuple[Box, bool]]) -> list[tuple[Box, int, int]]:
+    """Gruppiert Linien/Rechtecke/Kurven, die nah beieinander liegen.
+
+    Returns:
+        Liste aus (bbox, Anzahl Objekte, davon Kurven).
+    """
+    clusters: list[list] = []  # [box_gepolstert, anzahl, kurven]
+    for b, is_curve in sorted(objs, key=lambda o: o[0][1]):
+        pb = _pad(b, _FIG_CLUSTER_PAD)
+        hits = [c for c in clusters if _intersects(c[0], pb)]
+        if not hits:
+            clusters.append([pb, 1, int(is_curve)])
+            continue
+        first = hits[0]
+        first[0] = _union(first[0], pb)
+        first[1] += 1
+        first[2] += int(is_curve)
+        for other in hits[1:]:
+            first[0] = _union(first[0], other[0])
+            first[1] += other[1]
+            first[2] += other[2]
+            clusters.remove(other)
+    # Clusters, die durch Wachstum nachträglich überlappen, zusammenführen.
+    merged = True
+    while merged:
+        merged = False
+        for i in range(len(clusters)):
+            for j in range(i + 1, len(clusters)):
+                if _intersects(clusters[i][0], clusters[j][0]):
+                    a, b = clusters[i], clusters.pop(j)
+                    a[0] = _union(a[0], b[0])
+                    a[1] += b[1]
+                    a[2] += b[2]
+                    merged = True
+                    break
+            if merged:
+                break
+    return [(_pad(c[0], -_FIG_CLUSTER_PAD), c[1], c[2]) for c in clusters]
+
+
+def _text_share(box: Box, words: list[dict]) -> float:
+    area = _area(box) or 1.0
+    return sum(_area(_box(w)) for w in words if _center_inside(w, box)) / area
+
+
+def find_figure_regions(page: Any, words: list[dict], avoid: list[Box]) -> list[Box]:
+    """Bereiche mit eingebetteten Bildern oder gezeichneten Diagrammen."""
+    page_area = _page_area(page)
+    boxes: list[Box] = []
+
+    for im in getattr(page, "images", None) or []:
+        b = _box(im)
+        if b[2] - b[0] < _FIG_MIN_W or b[3] - b[1] < _FIG_MIN_H:
+            continue
+        # Großes Bild hinter Text = Seitenhintergrund, kein Inhalt.
+        if words and _area(b) > 0.8 * page_area:
+            continue
+        boxes.append(b)
+
+    objs: list[tuple[Box, bool]] = []
+    for kind in ("rects", "lines", "curves"):
+        for o in getattr(page, kind, None) or []:
+            if any(_center_inside(o, _pad(a, 2)) for a in avoid):
+                continue  # z. B. Rahmenlinien einer erkannten Tabelle
+            objs.append((_box(o), kind == "curves"))
+    for b, count, curves in _cluster_drawings(objs):
+        w, h = b[2] - b[0], b[3] - b[1]
+        if w < _FIG_MIN_W or h < _FIG_MIN_H or _area(b) > _FIG_MAX_PAGE_SHARE * page_area:
+            continue
+        if not (count >= 6 or (curves >= 2 and count >= 3)):
+            continue
+        if _text_share(b, words) > _FIG_MAX_TEXT_SHARE:
+            continue  # Textkasten, Codeblock, unterstrichene Links
+        boxes.append(b)
+
+    return _merge_boxes([b for b in boxes if not any(_intersects(b, a) for a in avoid)])
+
+
+# --- Formeln -------------------------------------------------------------------
+def _is_math_font(fontname: Optional[str]) -> bool:
+    name = (fontname or "").lower()
+    return any(h in name for h in _MATH_FONT_HINTS)
+
+
+def _is_neutral(c: str) -> bool:
+    """Ziffern, Operatoren und Klammern: in Formeln oft in normaler Schrift
+    gesetzt (LaTeX: CMR), deshalb weder für noch gegen eine Formel."""
+    return c.isdigit() or c in "=+-−/*()[]{}.,;:!'|<>"
+
+
+def is_formula_line(line: Line) -> bool:
+    """Eine Zeile gilt als Formel, wenn ihre Buchstaben überwiegend in
+    Mathe-Schrift gesetzt sind oder sie viele Mathe-Operatoren enthält.
+
+    Beispiel LaTeX ``E = mc² (1)``: E und mc sind in CMMI (Mathe-Kursiv),
+    ``=``, ``2`` und ``(1)`` in CMR und zählen nicht mit -> Formel.
+    """
+    if line.block is not None or not line.words:
+        return False
+    counted = font = sym = total = 0
+    for w in line.words:
+        math_font = _is_math_font(w.get("fontname"))
+        for c in w["text"]:
+            if c.isspace():
+                continue
+            total += 1
+            if c in _MATH_SYMBOLS:
+                sym += 1
+            if _is_neutral(c):
+                continue
+            counted += 1
+            if math_font:
+                font += 1
+    if total == 0:
+        return False
+    if counted and font / counted >= 0.5:
+        return True
+    return sym / total >= 0.3
+
+
+def _is_neutral_line(line: Line) -> bool:
+    """Kurze Zeile nur aus Ziffern/Operatoren, z. B. ein Exponent oder „(3)“."""
+    if line.block is not None or not line.words:
+        return False
+    chars = [c for w in line.words for c in w["text"] if not c.isspace()]
+    return 0 < len(chars) <= 6 and all(_is_neutral(c) for c in chars)
+
+
+def _alt_text(text: str, limit: int = 100) -> str:
+    text = " ".join(re.sub(r"[\[\]()<>\\`*_|]", " ", text).split())
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def mark_formulas(
+    lines: list[Line], renderer: PageRenderer, line_height: float, dpi: int
+) -> list[Line]:
+    """Ersetzt Gruppen aufeinanderfolgender Formelzeilen durch ein Bild.
+
+    Brüche, Hoch- und Tiefstellungen liegen auf mehreren "Zeilen"; diese
+    werden zu einem Bereich zusammengefasst, solange der Abstand höchstens
+    eine Zeilenhöhe beträgt.
+    """
+    out: list[Line] = []
+    group: list[Line] = []
+
+    def flush() -> None:
+        if not group:
+            return
+        words = [w for ln in group for w in ln.words]
+        box = (
+            min(w["x0"] for w in words),
+            min(w["top"] for w in words),
+            max(w["x1"] for w in words),
+            max(w["bottom"] for w in words),
+        )
+        link = renderer.crop(_pad(box, 3), dpi, "formel")
+        if link:
+            alt = _alt_text(" ".join(ln.text() for ln in group))
+            md = f"![Formel: {alt}](<{link}>)" if alt else f"![Formel](<{link}>)"
+            out.append(Line(top=box[1], bottom=box[3], block=md, x0=box[0], x1=box[2]))
+        else:
+            out.extend(group)  # Speichern fehlgeschlagen: Text behalten
+        group.clear()
+
+    # Zeilen nur aus Ziffern/Operatoren (Exponent, Index, Gleichungsnummer)
+    # gehören zur Formel, wenn sie direkt an eine Formelzeile grenzen.
+    pending: list[Line] = []
+
+    def near(a: list[Line], b: Line) -> bool:
+        return bool(a) and b.top - max(x.bottom for x in a) <= line_height
+
+    for ln in lines:
+        if is_formula_line(ln):
+            if group and not near(group + pending, ln):
+                flush()
+            if pending and (group or near(pending, ln)):
+                group.extend(pending)
+            else:
+                out.extend(pending)
+            pending.clear()
+            group.append(ln)
+        elif _is_neutral_line(ln):
+            if group and not near(group + pending, ln):
+                flush()
+            pending.append(ln)
+        else:
+            if group and pending and near(group, pending[0]):
+                group.extend(pending)
+                pending.clear()
+            flush()
+            out.extend(pending)
+            pending.clear()
+            out.append(ln)
+    if group and pending and near(group, pending[0]):
+        group.extend(pending)
+        pending.clear()
+    flush()
+    out.extend(pending)
+    return out
+
+
+# --- Zeilen und Spalten ----------------------------------------------------------
+def _same_line(line: Line, word: dict) -> bool:
+    """Wort gehört zur Zeile, wenn es sie vertikal ausreichend überlappt.
+
+    Dadurch bleiben Hoch- und Tiefstellungen (Fußnotenzeichen, Einheiten) in
+    ihrer Zeile, statt eine eigene Zeile zu bilden.
+    """
+    overlap = min(line.bottom, word["bottom"]) - max(line.top, word["top"])
+    height = min(line.bottom - line.top, word["bottom"] - word["top"]) or 1.0
+    # 30 %: Hochstellungen ragen bis zur Hälfte über die Zeile hinaus, zwei
+    # normale Zeilen überlappen sich dagegen höchstens minimal.
+    return overlap >= 0.3 * height
+
+
+def group_lines(words: list[dict]) -> list[Line]:
+    """Fasst Wörter zu Zeilen zusammen."""
     lines: list[Line] = []
     for w in sorted(words, key=lambda w: (w["top"], w["x0"])):
-        if lines and abs(w["top"] - lines[-1].top) <= y_tolerance:
-            ln = lines[-1]
-            ln.words.append(w)
-            ln.bottom = max(ln.bottom, w["bottom"])
-        else:
+        target = next((ln for ln in reversed(lines[-3:]) if _same_line(ln, w)), None)
+        if target is None:
             lines.append(Line(top=w["top"], bottom=w["bottom"], words=[w]))
+        else:
+            target.words.append(w)
+            target.top = min(target.top, w["top"])
+            target.bottom = max(target.bottom, w["bottom"])
     return lines
 
 
 def _line_intervals(line: Line) -> list[list[float]]:
     """Horizontal belegte Bereiche einer Zeile (Wörter leicht verbreitert)."""
-    if line.table is not None:
+    if line.block is not None:
         return [[line.x0, line.x1]]
     ivs = sorted(
         (
@@ -165,7 +584,6 @@ def find_gutter(lines: list[Line], page_x0: float, page_x1: float) -> Optional[f
     if width <= 0:
         return None
 
-    # Belegung je x-Position (1-pt-Raster): wie viele Zeilen liegen dort?
     n = int(math.ceil(width)) + 2
     diff = [0] * (n + 1)
     intervals = [_line_intervals(ln) for ln in lines]
@@ -191,7 +609,6 @@ def find_gutter(lines: list[Line], page_x0: float, page_x1: float) -> Optional[f
     if best > _MAX_CROSSING_RATIO * len(lines):
         return None
 
-    # Breitesten zusammenhängenden Bereich mit minimaler Belegung wählen.
     best_start, best_len, cur_start = 0, 0, None
     for i, c in enumerate(window + [None]):
         if c == best:
@@ -203,10 +620,15 @@ def find_gutter(lines: list[Line], page_x0: float, page_x1: float) -> Optional[f
             cur_start = None
     gutter = page_x0 + lo + best_start + best_len / 2
 
-    # Beide Seiten müssen genug Zeilen haben, sonst ist es keine Spalte.
     left = right = 0
     for ln, ivs in zip(lines, intervals):
         if _covers(ivs, gutter):
+            continue
+        if ln.block is not None:
+            if (ln.x0 + ln.x1) / 2 < gutter:
+                left += 1
+            else:
+                right += 1
             continue
         if any(w["x1"] < gutter for w in ln.words):
             left += 1
@@ -217,6 +639,11 @@ def find_gutter(lines: list[Line], page_x0: float, page_x1: float) -> Optional[f
     return gutter
 
 
+def _line_height(lines: list[Line]) -> float:
+    heights = [ln.bottom - ln.top for ln in lines if ln.block is None]
+    return (median(heights) if heights else 0.0) or 10.0
+
+
 def _render(lines: list[Line], line_height: float) -> str:
     """Zeilen zu Text verbinden; größere Abstände werden zu Absätzen."""
     parts: list[str] = []
@@ -224,10 +651,10 @@ def _render(lines: list[Line], line_height: float) -> str:
     for ln in lines:
         if prev is not None:
             gap = ln.top - prev.bottom
-            # Tabellen brauchen in Markdown eine Leerzeile davor und danach.
+            # Blöcke brauchen in Markdown eine Leerzeile davor und danach.
             is_break = (
-                ln.table is not None
-                or prev.table is not None
+                ln.block is not None
+                or prev.block is not None
                 or gap > _PARAGRAPH_GAP * line_height
             )
             parts.append("\n\n" if is_break else "\n")
@@ -236,11 +663,18 @@ def _render(lines: list[Line], line_height: float) -> str:
     return "".join(parts)
 
 
-def order_columns(lines: list[Line], gutter: float) -> str:
-    """Liest Spaltenblöcke links-dann-rechts, volle Zeilen an ihrer Position."""
-    line_height = _line_height(lines)
+Post = Optional[Callable[[list[Line]], list[Line]]]
 
-    # Blöcke: ("full", [Zeilen]) oder ("cols", linke Zeilen, rechte Zeilen)
+
+def order_columns(lines: list[Line], gutter: float, post: Post = None) -> str:
+    """Liest Spaltenblöcke links-dann-rechts, volle Zeilen an ihrer Position.
+
+    ``post`` wird auf jede Zeilenfolge in Lesereihenfolge angewendet (z. B.
+    Formelerkennung), bevor sie zu Text wird.
+    """
+    line_height = _line_height(lines)
+    apply = post or (lambda ls: ls)
+
     blocks: list[tuple] = []
     left: list[Line] = []
     right: list[Line] = []
@@ -259,8 +693,7 @@ def order_columns(lines: list[Line], gutter: float) -> str:
             else:
                 blocks.append(("full", [ln]))
             continue
-        if ln.table is not None:
-            # Tabelle innerhalb einer Spalte: als Ganzes dieser Spalte zuordnen.
+        if ln.block is not None:
             (left if (ln.x0 + ln.x1) / 2 < gutter else right).append(ln)
             continue
         lw = [w for w in ln.words if (w["x0"] + w["x1"]) / 2 < gutter]
@@ -274,50 +707,75 @@ def order_columns(lines: list[Line], gutter: float) -> str:
     out: list[str] = []
     for block in blocks:
         if block[0] == "full":
-            out.append(_render(block[1], line_height))
+            out.append(_render(apply(block[1]), line_height))
         else:
-            cols = [_render(c, line_height) for c in (block[1], block[2]) if c]
-            # Einfacher Zeilenumbruch zwischen linker und rechter Spalte: Ein
-            # Absatz, der am Spaltenende weiterläuft, bleibt in Markdown ein
-            # zusammenhängender Absatz.
+            cols = [_render(apply(c), line_height) for c in (block[1], block[2]) if c]
+            # Einfacher Umbruch zwischen den Spalten: Ein Absatz, der am
+            # Spaltenende weiterläuft, bleibt ein zusammenhängender Absatz.
             out.append("\n".join(cols))
     return "\n\n".join(t for t in out if t.strip())
 
 
-def _line_height(lines: list[Line]) -> float:
-    heights = [ln.bottom - ln.top for ln in lines if ln.table is None]
-    return (median(heights) if heights else 0.0) or 10.0
+# --- Einstieg --------------------------------------------------------------------
+def _page_words(page: Any) -> list[dict]:
+    try:
+        return page.extract_words(extra_attrs=["fontname"])
+    except TypeError:
+        pass
+    except Exception:
+        return []
+    try:
+        return page.extract_words()
+    except Exception:
+        return []
 
 
-def extract_page_text(page: Any) -> str:
+def extract_page_text(
+    page: Any,
+    options: Optional[PdfOptions] = None,
+    renderer: Optional[PageRenderer] = None,
+) -> str:
     """Layoutbewusste Textextraktion für eine pdfplumber-Seite.
 
-    - Tabellen mit Linien/Rahmen werden als Markdown-Tabellen ausgegeben, an
-      ihrer Position im Text.
-    - Zweispaltige Seiten werden Spalte für Spalte gelesen.
-    - Einspaltige Seiten ohne Tabelle verhalten sich wie ``extract_text()``.
+    Grafiken und Formeln werden nur ausgeschnitten, wenn ein ``renderer``
+    übergeben wird (er speichert die Bilder). Einspaltige Seiten ohne erkannte
+    Blöcke verhalten sich wie ``page.extract_text()``.
     """
-    tables = _find_tables(page)
-    try:
-        words = page.extract_words()
-    except Exception:
-        words = []
-    if tables:
-        words = [w for w in words if not any(_inside(w, bbox) for bbox, _ in tables)]
+    opts = options or PdfOptions()
+    words = _page_words(page)
+
+    blocks: list[tuple[Box, str]] = _find_tables(page)
+
+    if renderer is not None and opts.figures:
+        for box in find_figure_regions(page, words, [b for b, _ in blocks]):
+            box = _pad(box, 2)
+            link = renderer.crop(box, opts.figure_dpi, "abbildung")
+            if link:
+                blocks.append((box, f"![Abbildung](<{link}>)"))
+
+    if opts.borderless_tables:
+        blocks += _find_borderless_tables(page, [b for b, _ in blocks])
+
+    if blocks:
+        words = [w for w in words if not any(_center_inside(w, b) for b, _ in blocks)]
 
     lines = group_lines(words)
-    lines += [
-        Line(top=bbox[1], bottom=bbox[3], table=md, x0=bbox[0], x1=bbox[2])
-        for bbox, md in tables
-    ]
+    lines += [Line(top=b[1], bottom=b[3], block=md, x0=b[0], x1=b[2]) for b, md in blocks]
     lines.sort(key=lambda ln: ln.top)
     if not lines:
         return page.extract_text() or ""
 
+    line_height = _line_height(lines)
+    post: Post = None
+    if renderer is not None and opts.formulas:
+        post = lambda ls: mark_formulas(ls, renderer, line_height, opts.formula_dpi)  # noqa: E731
+
     x0, _top, x1, _bottom = page.bbox
     gutter = find_gutter(lines, x0, x1)
     if gutter is not None:
-        return order_columns(lines, gutter)
-    if not tables:
+        return order_columns(lines, gutter, post)
+
+    processed = post(lines) if post else lines
+    if not any(ln.block is not None for ln in processed):
         return page.extract_text() or ""
-    return _render(lines, _line_height(lines))
+    return _render(processed, line_height)

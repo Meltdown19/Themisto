@@ -81,11 +81,17 @@ def count_pdf_pages(path: str) -> int:
         return 0
 
 
-def convert_pdf(path: str, settings: Optional[PaginationSettings] = None) -> str:
+def convert_pdf(
+    path: str,
+    settings: Optional[PaginationSettings] = None,
+    options=None,
+    assets=None,
+) -> str:
     """Konvertiert ein PDF seitenweise mit Layouterkennung.
 
-    Pro Seite werden Tabellen als Markdown-Tabellen übernommen und zweispaltige
-    Seiten spaltenweise gelesen (siehe :mod:`themisto.layout`). Sind
+    Pro Seite werden Tabellen, Grafiken, Formeln und zwei Spalten erkannt
+    (siehe :mod:`themisto.layout`). Grafiken und Formeln werden nur
+    ausgeschnitten, wenn ``assets`` (ein ``AssetWriter``) übergeben wird. Sind
     ``settings`` aktiviert, steht vor jeder Seite ``--- [S. X] ---``.
 
     Raises:
@@ -93,13 +99,14 @@ def convert_pdf(path: str, settings: Optional[PaginationSettings] = None) -> str
     """
     import pdfplumber
 
-    from .layout import extract_page_text
+    from .layout import PageRenderer, extract_page_text
 
     with_markers = settings is not None and settings.enabled
     chunks: list[str] = []
     with pdfplumber.open(path) as pdf:
         for idx, page in enumerate(pdf.pages):
-            text = extract_page_text(page).strip()
+            renderer = PageRenderer(page, assets, idx + 1) if assets is not None else None
+            text = extract_page_text(page, options, renderer).strip()
             if with_markers:
                 marker = page_marker(idx, settings)
                 # Leere/graphische Seite: Marker trotzdem setzen, damit die

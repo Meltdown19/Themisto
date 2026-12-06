@@ -86,7 +86,31 @@ aktiv. PDFs werden dann Seite für Seite gelesen:
   ihrer Stelle im Text. Die erste Zeile wird zur Kopfzeile.
 - Zweispaltige Seiten werden erst links, dann rechts gelesen.
 
-Tabellen ohne jede Linie werden nicht als Tabelle erkannt. Ist die Option aus,
+Dazu kommen drei Unteroptionen:
+
+- **Grafiken als Bilder übernehmen** (Standard: an): Eingebettete Bilder und
+  gezeichnete Diagramme werden als PNG gespeichert und an ihrer Stelle
+  eingebunden. Die Bilder liegen im Ordner `<Name>_bilder` neben der
+  Markdown-Datei:
+
+  ```
+  Bericht.md
+  Bericht_bilder/s003-abbildung-1.png
+  ```
+  ```markdown
+  ![Abbildung](<Bericht_bilder/s003-abbildung-1.png>)
+  ```
+- **Formeln als Bilder übernehmen** (Standard: an): Abgesetzte Formeln in
+  Mathe-Schrift (LaTeX, Word-Formeleditor, MathType) werden als Bild
+  ausgeschnitten statt als Zeichensalat ausgegeben. Der erkannte Rohtext steht
+  im Alternativtext und bleibt so durchsuchbar. Formeln mitten im Satz bleiben
+  Text.
+- **Tabellen ohne Linien erkennen** (Standard: aus, experimentell): Findet
+  auch Tabellen, die nur durch Abstände in Spalten stehen. Übernommen werden
+  nur Tabellen ab 3×3 mit kurzen Zellen.
+
+Die Erkennung arbeitet mit festen Regeln, ohne KI. Was sie nicht sicher
+erkennt, bleibt als normaler Text erhalten. Ist „PDF-Layout erkennen“ aus,
 gehen PDFs unverändert durch MarkItDown.
 
 ## Seitenmarker (nur PDF)
